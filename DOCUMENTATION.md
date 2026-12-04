@@ -309,6 +309,14 @@ Run them with `python -m unittest discover -s tests -v`. Tests that need IfcOpen
 ### Other files
 
 - `requirements.txt`: the pinned runtime and build dependencies (see Configuration).
+- `.gitignore`: keeps these out of Git:
+  - the virtual environment and Python caches
+  - PyInstaller output (`build/`, `dist/`, `*.spec`) and ZIP packages
+  - `.env`
+  - **all `*.ifc` files**: reference models are hundreds of MB, and test outputs are temporary
+  - editor files
+  - local Claude settings and worktrees
+- `.venv/` (not in Git): the local virtual environment, holding IfcOpenShell 0.8.5, IfcPatch 0.8.5 and psutil. Create it with `python -m venv .venv`, then `.venv\Scripts\python -m pip install ifcopenshell==0.8.5 ifcpatch==0.8.5 "psutil>=6,<8"`. Python 3.13 works locally; CI builds with 3.12.
 - `.github/workflows/build-windows.yml`: the Windows build (see Configuration).
 - `README.md`: the user guide and a long history of release notes.
 - `RELEASE_V1_6_1.md`, `RELEASE_V1_6_2.md`, `PHASE_*.md`, `HOTFIX_V1561.md`, `PLACEMENT_HOTFIX_*.md`, `C2_REVIEW_RESOLUTION.md`: notes on each release or review, including acceptance tests.
@@ -468,6 +476,7 @@ These notes record the reasoning that used to sit in code comments. The code its
 
 Dates are the dates the files were uploaded to GitHub. Earlier versions came in together on a few days.
 
+- **2026-12-04:** Added `.gitignore`. Set up a local `.venv` with IfcOpenShell, so all 118 tests run locally with nothing skipped.
 - **2026-12-04:** Removed all comments and docstrings from the code, including the tests. The reasoning they held is now under "Implementation notes by module". The code's AST was checked as unchanged, so behaviour is the same.
 - **2026-12-04:** Added `DOCUMENTATION.md`.
 - **2026-11-16 — v1.6.2:** Local SSD workspace (`local_workspace.py`). Staging and rename for the final publish. Crash recovery on startup and before each export. Disk-space check. IfcPatch engine moved to the workspace as well.
