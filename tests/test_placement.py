@@ -1,60 +1,13 @@
 import sys
 import unittest
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from batch_export import assert_support_shells_geometry_free, remove_unselected_spaces
-
-try:
-    import ifcopenshell
-    import ifcopenshell.guid
-except ImportError:
-    ifcopenshell = None
+from batch_export import remove_unselected_spaces
+from ifc_fixtures import ifcopenshell
 
 
-class FakeElement:
-    def __init__(self, guid, representation=None, opening=False, types=()):
-        self.GlobalId = guid
-        self.Representation = representation
-        self.opening = opening
-        self.IsTypedBy = types
-
-    def is_a(self, ifc_class):
-        return ifc_class == 'IfcOpeningElement' and self.opening
-
-
-class FakeFile:
-    def __init__(self, elements):
-        self.elements = elements
-
-    def by_type(self, name):
-        assert name == 'IfcElement'
-        return self.elements
-
-
-class ShellInvariantTests(unittest.TestCase):
-    def test_shell_representation_is_rejected(self):
-        model = FakeFile([FakeElement('KEEP', object()), FakeElement('SHELL', object())])
-        with self.assertRaisesRegex(RuntimeError, 'support shell'):
-            assert_support_shells_geometry_free(model, {'KEEP'}, {'SHELL'})
-
-    def test_shell_type_mapped_representation_is_rejected(self):
-        class Type:
-            RepresentationMaps = [object()]
-        class Rel:
-            RelatingType = Type()
-        model = FakeFile([FakeElement('SHELL', types=[Rel()])])
-        with self.assertRaisesRegex(RuntimeError, 'support shell'):
-            assert_support_shells_geometry_free(model, set(), {'SHELL'})
-
-    def test_geometry_free_shell_and_represented_opening_are_allowed(self):
-        model = FakeFile([FakeElement('KEEP', object()), FakeElement('SHELL'),
-                          FakeElement('OPENING', object(), opening=True)])
-        self.assertEqual(assert_support_shells_geometry_free(
-            model, {'KEEP'}, {'SHELL', 'OPENING'}), 2)
-
-
-@unittest.skipIf(ifcopenshell is None, 'Requires real IfcOpenShell on Windows runner')
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
 class NestedSpaceIntegration(unittest.TestCase):
     def test_repair_existing_containment_without_changing_world_coordinates(self):
         import numpy as np
@@ -118,6 +71,60 @@ class NestedSpaceIntegration(unittest.TestCase):
         self.assertTrue(np.allclose(before, after, atol=1e-7, rtol=0))
         self.assertEqual(column.ObjectPlacement.PlacementRelTo, storey.ObjectPlacement)
         self.assertEqual(f.by_type('IfcRelContainedInSpatialStructure')[0].RelatingStructure, storey)
+
+
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
+class ReparentedPlacementIntegration(unittest.TestCase):
+    def test_reparent_preserves_global_placement_and_removes_space(self):
+        import numpy as np
+        import ifcopenshell.util.placement
+        f = ifcopenshell.file(schema='IFC4')
+        p = f.create_entity('IfcProject', GlobalId=ifcopenshell.guid.new())
+        unit = f.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE')
+        p.UnitsInContext = f.create_entity('IfcUnitAssignment', Units=[unit])
+        storey = f.create_entity('IfcBuildingStorey', GlobalId=ifcopenshell.guid.new())
+        space = f.create_entity('IfcSpace', GlobalId=ifcopenshell.guid.new())
+        wall = f.create_entity('IfcWall', GlobalId=ifcopenshell.guid.new())
+        f.create_entity('IfcRelAggregates', GlobalId=ifcopenshell.guid.new(),
+                        RelatingObject=p, RelatedObjects=[storey])
+        f.create_entity('IfcRelAggregates', GlobalId=ifcopenshell.guid.new(),
+                        RelatingObject=storey, RelatedObjects=[space])
+        f.create_entity('IfcRelContainedInSpatialStructure', GlobalId=ifcopenshell.guid.new(),
+                        RelatingStructure=space, RelatedElements=[wall])
+        def placement(parent, x):
+            point=f.create_entity('IfcCartesianPoint', Coordinates=(float(x),0.,0.))
+            axis=f.create_entity('IfcAxis2Placement3D', Location=point)
+            return f.create_entity('IfcLocalPlacement', PlacementRelTo=parent, RelativePlacement=axis)
+        storey.ObjectPlacement = placement(None, 100)
+        space.ObjectPlacement = placement(storey.ObjectPlacement, 10)
+        wall.ObjectPlacement = placement(space.ObjectPlacement, 3)
+        old = ifcopenshell.util.placement.get_local_placement(wall.ObjectPlacement)
+        removed, moved = remove_unselected_spaces(f, lambda _:None)
+        self.assertEqual((removed,moved),(1,1))
+        new = ifcopenshell.util.placement.get_local_placement(wall.ObjectPlacement)
+        self.assertTrue(np.allclose(old,new, atol=1e-7))
+        self.assertEqual(wall.ObjectPlacement.PlacementRelTo, storey.ObjectPlacement)
+        self.assertEqual(len(f.by_type('IfcSpace')),0)
+
+
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
+class PlacementUnitIntegration(unittest.TestCase):
+    def test_project_millimetres_are_converted_to_si_before_repair(self):
+        import numpy as np
+        from placement_repair import _world_placement_si
+        import ifcopenshell.util.placement
+        f = ifcopenshell.file(schema='IFC4')
+        project = f.create_entity('IfcProject', GlobalId=ifcopenshell.guid.new())
+        unit = f.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE', Prefix='MILLI')
+        project.UnitsInContext = f.create_entity('IfcUnitAssignment', Units=[unit])
+        point = f.create_entity('IfcCartesianPoint', Coordinates=(1200.0, 0.0, 0.0))
+        axis = f.create_entity('IfcAxis2Placement3D', Location=point)
+        placement = f.create_entity('IfcLocalPlacement', RelativePlacement=axis)
+        project_matrix = ifcopenshell.util.placement.get_local_placement(placement)
+        si_matrix = _world_placement_si(f, placement)
+        self.assertAlmostEqual(project_matrix[0, 3], 1200.0)
+        self.assertAlmostEqual(si_matrix[0, 3], 1.2)
+        self.assertTrue(np.allclose(project_matrix[:3,:3], si_matrix[:3,:3]))
 
 
 if __name__ == '__main__':

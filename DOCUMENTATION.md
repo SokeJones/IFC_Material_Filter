@@ -2,7 +2,7 @@
 
 Version described: **1.6.2** (`version.py`).
 
-This file explains how the software works internally. For a quick start, see `README.md`. Detailed notes for each release are in the `RELEASE_*`, `PHASE_*` and `HOTFIX_*` files.
+This file explains how the software works internally. For a quick start, see `README.md`. Older notes for each release are in `docs/history/`.
 
 ---
 
@@ -37,7 +37,7 @@ The project includes:
                         │      ├─ reachability_diagnostics       (optional report)
                         │      ├─ step_prune.prune_serialized_ifc
                         │      ├─ extract_export.validate_extraction
-                        │      └─ validation_v14 / validation_v146 (Full validation only)
+                        │      └─ validation                     (Full validation only)
                         │
                         └─> extract_export.export_and_validate() (engine = ifcpatch)
                                └─ local_workspace.LocalWorkspace
@@ -276,10 +276,8 @@ Note: `opening_ids` in `export_batch` actually receives **openings and shells to
 #### `reachability_diagnostics.py`
 - **`ReachabilityDiagnostics(enabled=True, top_n=30)`** collects counters during `reachable_ids()`: classes visited, how each record was first found, reverse-reference expansions, and the 30 records with the most reverse references (kept in a heap). Memory use is bounded, because it never keeps one record per entity. `save(path)` writes `<out>.reachability.json`. It is enabled only with **Save detailed reports**.
 
-#### `validation_v14.py`
+#### `validation.py`
 - `full_validate(model, notify)` → `{schema_validation_errors, schema_validation_warnings, schema_validation_examples, express_where_rules_checked: False}`. It runs `ifcopenshell.validate.validate(express_rules=False)` and counts log records with `ErrorCounter`.
-
-#### `validation_v146.py`
 - `orphan_placement_diagnostics(model, limit=500)` finds `IfcLocalPlacement`s that no product uses. It is diagnostic only, because source files often contain these too.
 
 #### `selftest.py`
@@ -290,21 +288,27 @@ Note: `opening_ids` in `export_batch` actually receives **openings and shells to
 
 ### Tests (`tests/`)
 
-Run them with `python -m unittest discover -s tests -v`. Tests that need IfcOpenShell are **skipped** when it isn't installed, so a local run without IfcOpenShell doesn't prove the integration works.
+Run them with `.venv\Scripts\python -m unittest discover -s tests -v`: 113 tests. Tests that need IfcOpenShell are **skipped** when it isn't installed, so a run without IfcOpenShell (16 skipped) doesn't prove the integration works.
+
+The files are grouped by topic. Each file is named after the part of the software it tests, not after a version.
 
 | File | Covers |
 |---|---|
-| `test_materials.py`, `test_phase1a_v153.py`, `test_phase4_v16.py` | Parsing names, case-sensitive matching, suggestions, duplicate GlobalIds, the material scanner |
-| `test_batch_v14.py`, `test_reachability_diagnostics.py` | Reachability rules, `#0` handling, diagnostics |
-| `test_step_prune.py` | Header and footer kept, multi-line records, missing, duplicate and truncated records |
+| `fakes.py` (helper, not a test) | `FakeEntity(step_id, ifc_class, refs=(), supers=(), **attributes)`: a stand-in IFC entity with `id()`, `is_a()` and iteration over `refs`. `supers` lists the parent classes that `is_a(name)` also accepts. |
+| `ifc_fixtures.py` (helper) | `material_model(schema)` builds a real IFC with a storey, three walls, wall types, Concrete/Brick materials, material properties, a shape aspect and an unused type. It returns `(model, wall, brick_wall, direct_wall, used_type, unused_type)`. It also exports `ifcopenshell`, or `None` when not installed, for skip decisions. |
+| `test_selection.py` | Parsing names, case-sensitive matching, the material tree walk, duplicate GlobalIds, suggestions and warnings |
+| `test_material_inventory.py` | Scanner counts per parent mode, case variants, scanner and filter agreeing on real IFC2X3/IFC4/IFC4X3 |
+| `test_batch_engine.py` | Reachability rules, `#0` handling, reachability diagnostics, type-declaration pruning, context products, shell checks, unreachable count |
+| `test_batch_integration.py` | Batch engine on real IFC: shared property sets, space removal, presentation layer clipping, three schemas |
+| `test_placement.py` | Placement repair: nested spaces, reparenting, millimetre projects |
+| `test_step_prune.py` | Header and footer kept, multi-line records, missing, duplicate and truncated records, per-class report |
 | `test_extraction.py` | `selection_query`, `validate_extraction`, removal of shell geometry |
-| `test_space_layers_v145.py`, `test_phase1b_v154.py` | Space removal, placement repair (including millimetre projects and nested spaces), shell invariants |
-| `test_phase2_v155.py` | Type-declaration pruning, material properties and shape aspects, IFC2X3/IFC4/IFC4X3 integration |
-| `test_phase3_v156.py`, `test_output_preferences_v151.py` | CLI and GUI defaults, opt-in reports, no report overwriting, placement tolerance |
-| `test_geometry_verification_v146.py`, `test_material_verification_v147.py` | Mesh signatures, material signatures |
-| `test_workspace_v162.py`, `test_batch_workspace_v162.py`, `test_temp_safety_v153.py` | Local workspace, safe publish, crash recovery (using a subprocess killed with `os._exit`) |
-| `test_ui_v15.py`, `test_ui_v152.py` | GUI behaviour, checked by reading the source code |
-| `test_integration_ifcopenshell_v14.py`, `test_frozen_smoke_v153.py`, `test_performance.py` | End-to-end runs with IfcOpenShell, the self-test report, timing CSVs |
+| `test_export.py` | `export_ifc` end to end: output names, audit `KEEP_SUPPORT` rows, three schemas, default run writes only the IFC, report files and version |
+| `test_cli.py` | CLI and API defaults, opt-in flags, audit only without an output path |
+| `test_performance.py` | Timing CSVs, metrics, no files without reports, sampler stop |
+| `test_verification.py` | Mesh and placement comparison, material signatures, material comparison round trip, orphan placements |
+| `test_workspace.py` | Local workspace, safe publish, crash recovery (using a subprocess killed with `os._exit`), Batch working locally before publishing |
+| `test_app.py` | **Real GUI behaviour.** It creates the hidden Tk window and checks defaults, menus, status resets, control locking, audit-only and error messages, settings passed to `export_ifc`, and log saving. Dialogs are patched, and the test is skipped if no Tk display exists. It also covers the self-test report and the build workflow (manual trigger, bundled lazy imports). |
 
 ### Other files
 
@@ -318,10 +322,12 @@ Run them with `python -m unittest discover -s tests -v`. Tests that need IfcOpen
   - local Claude settings and worktrees
 - `.venv/` (not in Git): the local virtual environment, holding IfcOpenShell 0.8.5, IfcPatch 0.8.5 and psutil. Create it with `python -m venv .venv`, then `.venv\Scripts\python -m pip install ifcopenshell==0.8.5 ifcpatch==0.8.5 "psutil>=6,<8"`. Python 3.13 works locally; CI builds with 3.12.
 - `.github/workflows/build-windows.yml`: the Windows build (see Configuration).
-- `README.md`: the user guide and a long history of release notes.
-- `RELEASE_V1_6_1.md`, `RELEASE_V1_6_2.md`, `PHASE_*.md`, `HOTFIX_V1561.md`, `PLACEMENT_HOTFIX_*.md`, `C2_REVIEW_RESOLUTION.md`: notes on each release or review, including acceptance tests.
-- `V1_5_UI.md`, `V1_6_UI.md`: the GUI layout and how to test it by hand.
-- `GITHUB_BUILD_TROUBLESHOOTING.md`: how to read a failed Actions build.
+- `README.md`: short: what it is, how to install, how to run.
+- `docs/history/`: the old notes, kept unchanged for reference:
+  - `README_v1_6_2.md`: the previous long README, with every release's notes
+  - `RELEASE_V1_6_1.md`, `RELEASE_V1_6_2.md`, `PHASE_*.md`, `HOTFIX_V1561.md`, `PLACEMENT_HOTFIX_*.md`, `C2_REVIEW_RESOLUTION.md`: notes on each release or review, including acceptance tests
+  - `V1_5_UI.md`, `V1_6_UI.md`: the GUI layout and how to test it by hand
+  - `GITHUB_BUILD_TROUBLESHOOTING.md`: how to read a failed Actions build
 
 ---
 
@@ -350,7 +356,7 @@ Run them with `python -m unittest discover -s tests -v`. Tests that need IfcOpen
 **Design decisions**
 - **Material names are case-sensitive and must match exactly.** `Concrete` and `concrete` are different names in IFC. Matching them silently could pick the wrong elements, so case-only differences are only *suggested*.
 - **Parent inheritance is a heuristic.** IFC itself does not say that children inherit an aggregate parent's material. The `aggregates` default suits typical exports, such as curtain walls and assemblies. An ancestor with a *different* material stops the upward search, so a child is never claimed through an unrelated assembly.
-- **Batch Cleanup is the default engine.** It was validated against the project's 40 MB and 360 MB reference models for structure, world-space geometry and materials, and it produced fewer schema errors. IfcPatch is kept as an independent reference for comparison. See `C2_REVIEW_RESOLUTION.md`.
+- **Batch Cleanup is the default engine.** It was validated against the project's 40 MB and 360 MB reference models for structure, world-space geometry and materials, and it produced fewer schema errors. IfcPatch is kept as an independent reference for comparison. See `docs/history/C2_REVIEW_RESOLUTION.md`.
 - **Serialize, then prune the text.** Removing millions of unused geometry records one by one with IfcOpenShell is very slow. Writing the file once and streaming it through a set of keep IDs is fast. The cost is that `step_prune` depends on IfcOpenShell's output layout, and it fails rather than guessing when the layout is unexpected.
 - **Two independent model instances.** Batch edits a freshly opened copy, so the selection model is never changed. The selection model is freed first to reduce peak memory use.
 - **Spaces are always removed.** Spaces aren't elements and would bring back room geometry. Contained elements are moved to the storey, and their placements are rebuilt explicitly. Changing containment alone does not update `PlacementRelTo`, and the IfcOpenShell geometry API needs owner history in IFC2X3.
@@ -403,7 +409,7 @@ These notes record the reasoning that used to sit in code comments. The code its
   - Source and output always use the same triangulation settings, with openings subtracted.
 - `material_verification.py`: IFC typed values, such as a length measure, behave like entities but have no STEP ID. They are compared by value. Material signatures are cached per material root.
 - `material_inventory.py`: the parent walk stops at any ancestor that has a material, the same as in the filter. Unlike the filter, it collects the matches from *all* matching parents instead of the first one.
-- `validation_v146.py`: `PlacesObject` is `SET [1:1]` in IFC2X3/IFC4, so a local placement without a product is an orphan.
+- `validation.py`: `PlacesObject` is `SET [1:1]` in IFC2X3/IFC4, so a local placement without a product is an orphan.
 - `app.py`
   - Changing the input path resets the status line, but not while a run is busy.
   - The inventory keeps names in its list order when filling the material field.
@@ -419,8 +425,8 @@ These notes record the reasoning that used to sit in code comments. The code its
 - **The STEP-prune diagnostic file is lost on failure.** `<pruned>.step_prune_diagnostics.json` is written inside the local workspace, which is deleted when the export fails. Only the first 5 missing-entity details reach the processing log.
 - `step_prune` only works with IfcOpenShell's one-record-per-line serialization.
 - `placement_repair` and IfcOpenShell need `numpy`. It isn't listed in `requirements.txt`, because IfcOpenShell installs it.
-- The GUI tests only read the source code. Real GUI behaviour must be checked by hand (see `V1_6_UI.md`).
-- **v1.6.2 is not yet accepted.** The Windows run, the real-model regression tests and the forced-close tests are still pending (see `RELEASE_V1_6_2.md`).
+- The GUI tests use a hidden window and patched dialogs. Layout, look and the material scan window are still checked by hand (see `docs/history/V1_6_UI.md`).
+- **v1.6.2 is not yet accepted.** The Windows run, the real-model regression tests and the forced-close tests are still pending (see `docs/history/RELEASE_V1_6_2.md`).
 
 ---
 
@@ -470,12 +476,44 @@ These notes record the reasoning that used to sit in code comments. The code its
 4. runs the frozen EXE's `--selftest`
 5. uploads `IFC_Material_Filter_Windows.zip` and the build logs, which are kept for 30 days
 
+### Regression baseline for the cleanup
+
+The code cleanup must not change any result. The git tag **`v1.6.2`** marks the last version before the cleanup started, and serves as the reference.
+
+1. **Make the reference outputs once,** from the tagged code, in a separate folder:
+   ```powershell
+   git worktree add ..\baseline-v1.6.2 v1.6.2
+   ```
+   For each reference model, run:
+   ```powershell
+   .venv\Scripts\python ..\baseline-v1.6.2\cli.py <model>.ifc C:\ifc-baseline\<model>_filtered.ifc --material "<names>" --save-audit
+   ```
+2. **Make new outputs after each cleanup phase,** the same way with the current `cli.py`, into another folder such as `C:\ifc-check\`.
+3. **Compare:**
+   - The audit CSVs must be byte-identical:
+     ```powershell
+     fc.exe /b <baseline audit> <new audit>
+     ```
+   - Material and geometry verification, run with the baseline output as "source" and the new output as "filtered", must report `passed: true` with 0 mismatches and 0 unverified:
+     ```powershell
+     .venv\Scripts\python material_verification.py <baseline ifc> <new ifc>
+     ```
+     and the same with `geometry_verification.py`. Both exit with code 0 on a pass.
+
+The IFC files themselves are not compared byte for byte, because the STEP header contains a timestamp. Keep the IFC folders outside the repository, since IFC files are not tracked in Git.
+
 ---
 
 ## 7. Changelog
 
 Dates are the dates the files were uploaded to GitHub. Earlier versions came in together on a few days.
 
+- **2026-12-04, cleanup phase 1 (no behaviour change):**
+  - merged `validation_v14.py` and `validation_v146.py` into `validation.py`
+  - regrouped the 22 version-named test files into 15 topic files, with shared `tests/fakes.py` and `tests/ifc_fixtures.py`
+  - replaced the tests that read source text with real GUI and export behaviour tests; one duplicate test removed, and 3 integration tests no longer run twice
+  - moved the release notes and the old README to `docs/history/`; the README is now short
+  - added the regression-baseline procedure and tagged `v1.6.2`
 - **2026-12-04:** Added `.gitignore`. Set up a local `.venv` with IfcOpenShell, so all 118 tests run locally with nothing skipped.
 - **2026-12-04:** Removed all comments and docstrings from the code, including the tests. The reasoning they held is now under "Implementation notes by module". The code's AST was checked as unchanged, so behaviour is the same.
 - **2026-12-04:** Added `DOCUMENTATION.md`.

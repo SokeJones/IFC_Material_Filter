@@ -69,7 +69,7 @@ def export_and_validate(model, input_path: str, output_path: Path,
                         timings=None, source_represented: set[str] | None = None, validation='full'):
     import ifcopenshell
     import ifcpatch
-    from validation_v14 import full_validate
+    from validation import full_validate
     from local_workspace import LocalWorkspace, recover_abandoned
     dest = Path(output_path)
     recover_abandoned(notify=notify)
@@ -83,7 +83,7 @@ def _export_and_validate_in_workspace(model, input_path, dest, expected_ids, ope
                                       workspace, notify, timings, source_represented, validation):
     import ifcopenshell
     import ifcpatch
-    from validation_v14 import full_validate
+    from validation import full_validate
     temp = workspace.pruned
     original_schema = model.schema
     extract_ids = expected_ids | opening_ids

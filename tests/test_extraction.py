@@ -1,3 +1,4 @@
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -52,5 +53,7 @@ class ExtractionTests(unittest.TestCase):
     def test_support_openings_allowed(self):
         model = FakeModel([FakeElement('A'), FakeElement('OPEN', 'IfcOpeningElement')])
         self.assertEqual(validate_extraction(model,'IFC2X3',{'A'})['nonselected_shells_or_openings'],1)
+    def test_unused_validation_parameter_removed(self):
+        self.assertNotIn('opening_ids', inspect.signature(validate_extraction).parameters)
 
 if __name__ == '__main__': unittest.main()

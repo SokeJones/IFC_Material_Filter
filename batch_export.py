@@ -372,7 +372,7 @@ def export_batch(model, output_path: Path, expected_ids, opening_ids, source_rep
                  notify=print, timings=None, validation='full', reachability_diagnostics=True, save_reports=True, source_bytes=0):
     import ifcopenshell
     from extract_export import validate_extraction
-    from validation_v14 import full_validate
+    from validation import full_validate
     from contextlib import nullcontext
     from local_workspace import LocalWorkspace, recover_abandoned
     out = Path(output_path)
@@ -389,7 +389,7 @@ def _export_batch_in_workspace(model, out, expected_ids, opening_ids, source_rep
                                reachability_diagnostics, save_reports):
     import ifcopenshell
     from extract_export import validate_extraction
-    from validation_v14 import full_validate
+    from validation import full_validate
     from contextlib import nullcontext
     temp, raw = workspace.pruned, workspace.raw
     def timed(label):
@@ -453,7 +453,7 @@ def _export_batch_in_workspace(model, out, expected_ids, opening_ids, source_rep
         if validation == 'full':
             with timed('B10 IFC schema validation'):
                 report.update(full_validate(reopened, notify))
-            from validation_v146 import orphan_placement_diagnostics
+            from validation import orphan_placement_diagnostics
             details = orphan_placement_diagnostics(reopened)
             report['orphan_local_placements'] = len(details['orphan_placements'])
             if save_reports:

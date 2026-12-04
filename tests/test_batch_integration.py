@@ -2,19 +2,42 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from batch_export import (live_roots, remove_unselected_spaces,
-                          restrict_presentation_layers, batch_filter)
+from batch_export import batch_filter, live_roots, remove_unselected_spaces, restrict_presentation_layers
+from ifc_fixtures import ifcopenshell, material_model
 from step_prune import prune_serialized_ifc
 
-try:
-    import ifcopenshell
-    import ifcopenshell.guid
-except ImportError:
-    ifcopenshell = None
+
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
+class IfcBatchIntegrationTests(unittest.TestCase):
+    def test_removes_unselected_wall_keeps_shared_property_set(self):
+        f = ifcopenshell.file(schema='IFC4')
+        project = f.create_entity('IfcProject', GlobalId=ifcopenshell.guid.new(), Name='Test')
+        keep = f.create_entity('IfcWall', GlobalId=ifcopenshell.guid.new(), Name='Keep')
+        drop = f.create_entity('IfcWall', GlobalId=ifcopenshell.guid.new(), Name='Drop')
+        prop = f.create_entity('IfcPropertySingleValue', Name='Reference', NominalValue=None)
+        pset = f.create_entity('IfcPropertySet', GlobalId=ifcopenshell.guid.new(), Name='Shared', HasProperties=[prop])
+        f.create_entity('IfcRelDefinesByProperties', GlobalId=ifcopenshell.guid.new(),
+                        RelatedObjects=[keep,drop], RelatingPropertyDefinition=pset)
+        unused = f.create_entity('IfcCartesianPoint', Coordinates=(1.0,2.0,3.0))
+        unused_id = unused.id()
+        stats = batch_filter(f,{keep.GlobalId},set(),notify=lambda _: None)
+        self.assertEqual(stats['remaining_elements'],1)
+        self.assertEqual(len(f.by_type('IfcRelDefinesByProperties')),1)
+        self.assertEqual(f.by_type('IfcRelDefinesByProperties')[0].RelatedObjects,(keep,))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)/'subset.ifc'
+            raw = Path(td)/'raw.ifc'
+            f.write(str(raw))
+            prune_serialized_ifc(raw, out, stats['reachable_entity_ids'], notify=lambda _: None)
+            check = ifcopenshell.open(str(out))
+            self.assertEqual([e.GlobalId for e in check.by_type('IfcElement')],[keep.GlobalId])
+            self.assertEqual(len(check.by_type('IfcPropertySet')),1)
+            self.assertEqual(len(check.by_type('IfcCartesianPoint')),0)
 
 
-@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell on GitHub Actions Windows runner')
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
 class SpaceLayerIntegration(unittest.TestCase):
     def setUp(self):
         self.f = ifcopenshell.file(schema='IFC4')
@@ -85,56 +108,42 @@ class SpaceLayerIntegration(unittest.TestCase):
             self.assertEqual(len(layer.AssignedItems), 1)
             self.assertEqual(layer.AssignedItems[0].id(), result.by_type('IfcWall')[0].Representation.Representations[0].id())
 
-if __name__ == '__main__': unittest.main()
 
-@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell on GitHub Actions Windows runner')
-class ReparentedPlacementIntegration(unittest.TestCase):
-    def test_reparent_preserves_global_placement_and_removes_space(self):
-        import numpy as np
-        import ifcopenshell.util.placement
-        f = ifcopenshell.file(schema='IFC4')
-        p = f.create_entity('IfcProject', GlobalId=ifcopenshell.guid.new())
-        unit = f.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE')
-        p.UnitsInContext = f.create_entity('IfcUnitAssignment', Units=[unit])
-        storey = f.create_entity('IfcBuildingStorey', GlobalId=ifcopenshell.guid.new())
-        space = f.create_entity('IfcSpace', GlobalId=ifcopenshell.guid.new())
-        wall = f.create_entity('IfcWall', GlobalId=ifcopenshell.guid.new())
-        f.create_entity('IfcRelAggregates', GlobalId=ifcopenshell.guid.new(),
-                        RelatingObject=p, RelatedObjects=[storey])
-        f.create_entity('IfcRelAggregates', GlobalId=ifcopenshell.guid.new(),
-                        RelatingObject=storey, RelatedObjects=[space])
-        f.create_entity('IfcRelContainedInSpatialStructure', GlobalId=ifcopenshell.guid.new(),
-                        RelatingStructure=space, RelatedElements=[wall])
-        def placement(parent, x):
-            point=f.create_entity('IfcCartesianPoint', Coordinates=(float(x),0.,0.))
-            axis=f.create_entity('IfcAxis2Placement3D', Location=point)
-            return f.create_entity('IfcLocalPlacement', PlacementRelTo=parent, RelativePlacement=axis)
-        storey.ObjectPlacement = placement(None, 100)
-        space.ObjectPlacement = placement(storey.ObjectPlacement, 10)
-        wall.ObjectPlacement = placement(space.ObjectPlacement, 3)
-        old = ifcopenshell.util.placement.get_local_placement(wall.ObjectPlacement)
-        removed, moved = remove_unselected_spaces(f, lambda _:None)
-        self.assertEqual((removed,moved),(1,1))
-        new = ifcopenshell.util.placement.get_local_placement(wall.ObjectPlacement)
-        self.assertTrue(np.allclose(old,new, atol=1e-7))
-        self.assertEqual(wall.ObjectPlacement.PlacementRelTo, storey.ObjectPlacement)
-        self.assertEqual(len(f.by_type('IfcSpace')),0)
+@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell')
+class SchemaIntegration(unittest.TestCase):
+    def test_type_pruning_and_metadata_across_supported_schemas(self):
+        for schema in ('IFC2X3', 'IFC4', 'IFC4X3'):
+            with self.subTest(schema=schema):
+                f, wall, drop, direct, good_type, unused_type = material_model(schema)
+                keep_guids = {wall.GlobalId, direct.GlobalId}
+                used_guid = good_type.GlobalId
+                unused_guid = unused_type.GlobalId
+                stats = batch_filter(f, keep_guids, set(), notify=lambda _: None)
+                with tempfile.TemporaryDirectory() as folder:
+                    raw = Path(folder) / 'raw.ifc'
+                    result = Path(folder) / 'filtered.ifc'
+                    f.write(str(raw))
+                    prune_serialized_ifc(raw, result, stats['reachable_entity_ids'],
+                                         notify=lambda _: None)
+                    reread = ifcopenshell.open(str(result))
+                    self.assertEqual(reread.schema.upper(), schema)
+                    self.assertEqual({e.GlobalId for e in reread.by_type('IfcElement')},
+                                     keep_guids)
+                    self.assertIsNotNone(reread.by_guid(used_guid))
+                    if schema != 'IFC2X3':
+                        self.assertNotIn(unused_guid,
+                            {t.GlobalId for t in reread.by_type('IfcTypeProduct')})
+                        declared = [t for rel in reread.by_type('IfcRelDeclares')
+                                    for t in rel.RelatedDefinitions if t.is_a('IfcTypeProduct')]
+                        self.assertEqual({t.GlobalId for t in declared}, {used_guid})
+                        self.assertEqual(len(reread.by_type('IfcRepresentationMap')), 0)
+                        self.assertEqual([m.Name for m in reread.by_type('IfcMaterial')],
+                                         ['Concrete'])
+                    self.assertEqual(len(reread.by_type('IfcExtendedMaterialProperties'
+                                                          if schema == 'IFC2X3'
+                                                          else 'IfcMaterialProperties')), 1)
+                    self.assertEqual(len(reread.by_type('IfcShapeAspect')), 1)
 
-@unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell on GitHub Actions Windows runner')
-class PlacementUnitIntegration(unittest.TestCase):
-    def test_project_millimetres_are_converted_to_si_before_repair(self):
-        import numpy as np
-        from placement_repair import _world_placement_si
-        import ifcopenshell.util.placement
-        f = ifcopenshell.file(schema='IFC4')
-        project = f.create_entity('IfcProject', GlobalId=ifcopenshell.guid.new())
-        unit = f.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE', Prefix='MILLI')
-        project.UnitsInContext = f.create_entity('IfcUnitAssignment', Units=[unit])
-        point = f.create_entity('IfcCartesianPoint', Coordinates=(1200.0, 0.0, 0.0))
-        axis = f.create_entity('IfcAxis2Placement3D', Location=point)
-        placement = f.create_entity('IfcLocalPlacement', RelativePlacement=axis)
-        project_matrix = ifcopenshell.util.placement.get_local_placement(placement)
-        si_matrix = _world_placement_si(f, placement)
-        self.assertAlmostEqual(project_matrix[0, 3], 1200.0)
-        self.assertAlmostEqual(si_matrix[0, 3], 1.2)
-        self.assertTrue(np.allclose(project_matrix[:3,:3], si_matrix[:3,:3]))
+
+if __name__ == '__main__':
+    unittest.main()

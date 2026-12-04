@@ -1,3 +1,4 @@
+import csv
 import sys
 import tempfile
 import unittest
@@ -77,5 +78,21 @@ class StepPruneTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Truncated'):
                 prune_serialized_ifc(p,q,{1},notify=lambda _:None)
             self.assertFalse(q.exists())
+
+    def test_serialized_bytes_by_class(self):
+        data = (b'ISO-10303-21;\nDATA;\n#1=IFCCARTESIANPOINT((1.,2.));\n'
+                b'#2=IFCCARTESIANPOINT((3.,4.));\n#3=IFCWALL(\n$);\nENDSEC;\nEND-ISO-10303-21;\n')
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root/'a.ifc'; src.write_bytes(data)
+            out = root/'b.ifc'; report = root/'classes.csv'
+            stats = prune_serialized_ifc(src, out, {1, 3}, lambda _:None, class_report=report)
+            self.assertEqual(stats['records_kept'], 2)
+            with report.open(encoding='utf-8-sig', newline='') as f:
+                rows = {r['ifc_class']:r for r in csv.DictReader(f)}
+            self.assertEqual(rows['IFCCARTESIANPOINT']['retained_records'], '1')
+            self.assertEqual(rows['IFCCARTESIANPOINT']['pruned_records'], '1')
+            self.assertEqual(rows['IFCWALL']['retained_records'], '1')
+            self.assertNotIn(b'#2=',out.read_bytes())
 
 if __name__=='__main__':unittest.main()
