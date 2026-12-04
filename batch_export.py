@@ -385,6 +385,10 @@ def batch_filter(model, retained_guids: set[str], support_guids: set[str],
         elements = list(model.by_type('IfcElement'))
         to_remove_ids = [e.id() for e in elements if e.GlobalId not in desired]
         removed_count = len(to_remove_ids)
+        removed_placement_ids = {e.ObjectPlacement.id() for e in elements
+                                 if e.GlobalId not in desired and e.ObjectPlacement is not None}
+        removed_placement_ids.update(s.ObjectPlacement.id() for s in model.by_type('IfcSpace')
+                                     if s.ObjectPlacement is not None)
         if timings: timings.count('batch_elements_to_remove', removed_count)
     with timed('B02 Remove products / repair relationship membership'):
         for i, eid in enumerate(to_remove_ids, 1):
@@ -416,6 +420,13 @@ def batch_filter(model, retained_guids: set[str], support_guids: set[str],
         if timings:
             timings.count('batch_unused_product_type_declarations_removed', unused_type_declarations)
             timings.count('batch_empty_declaration_relationships_removed', empty_type_relations)
+    with timed('B03a2 Reparent placements of removed hosts'):
+        from placement_repair import reparent_placements_of_removed_hosts
+        rehosted = reparent_placements_of_removed_hosts(model, removed_placement_ids)
+        if rehosted:
+            notify(f'Rebuilt {rehosted:,} placement(s) that were relative to removed elements or spaces')
+        if timings:
+            timings.count('batch_placements_rehosted', rehosted)
     with timed('B03b Clip presentation layers to surviving geometry'):
         layers_changed, assignments_dropped, assignments_kept = restrict_presentation_layers(
             model, desired, notify)
