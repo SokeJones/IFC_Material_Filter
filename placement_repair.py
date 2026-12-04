@@ -75,6 +75,46 @@ def _explicitly_reparent(model, element, original_world_si, parent_placement):
     placement.RelativePlacement = axis
 
 
+def _places_product(placement):
+    return bool(getattr(placement, 'PlacesObject', None) or ())
+
+
+def _nearest_live_ancestor(placement, removed_placement_ids):
+    parent = placement.PlacementRelTo
+    crossed_removed = False
+    while (parent is not None and parent.id() in removed_placement_ids
+           and not _places_product(parent)):
+        crossed_removed = True
+        parent = getattr(parent, 'PlacementRelTo', None)
+    return crossed_removed, parent
+
+
+def reparent_placements_of_removed_hosts(model, removed_placement_ids, tolerance=1e-7):
+    import numpy as np
+
+    removed_placement_ids = set(removed_placement_ids)
+    if not removed_placement_ids:
+        return 0
+    plan = []
+    for product in model.by_type('IfcProduct'):
+        placement = getattr(product, 'ObjectPlacement', None)
+        if placement is None or not placement.is_a('IfcLocalPlacement'):
+            continue
+        crossed_removed, live_parent = _nearest_live_ancestor(placement, removed_placement_ids)
+        if crossed_removed:
+            plan.append((product, live_parent))
+    snapshots = {product.id(): _world_placement_si(model, product.ObjectPlacement) for product, _ in plan}
+    for product, live_parent in plan:
+        original = snapshots[product.id()]
+        _explicitly_reparent(model, product, original, live_parent)
+        if product.ObjectPlacement.PlacementRelTo != live_parent:
+            raise RuntimeError(f'Placement parent mismatch for {product.GlobalId}; export safely aborted.')
+        current = _world_placement_si(model, product.ObjectPlacement)
+        if not np.allclose(original, current, rtol=0, atol=tolerance):
+            raise RuntimeError(f'Placement moved after host removal: {product.GlobalId}')
+    return len(plan)
+
+
 def repair_reparented_placements(model, snapshots, tolerance=1e-7, parents=None):
     """Reparent placements and verify world transform and placement parent.
 
