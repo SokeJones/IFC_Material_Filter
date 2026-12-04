@@ -1,12 +1,3 @@
-"""Fast conservative IFC STEP file record pruning.
-
-IfcOpenShell first writes the edited model to STEP; this module streams the
-serialization and discards unwanted entity records without individually
-calling model.remove() millions of times.
-
-The keep-ID set MUST be a forward-closed entity graph. This module only
-prunes STEP records; it does not rewrite IFC relationships or infer semantics.
-"""
 from __future__ import annotations
 
 import os
@@ -22,13 +13,6 @@ RECORD_START = re.compile(rb'^\s*#([0-9]+)\s*=\s*([A-Za-z0-9_]+)\s*\(')
 def prune_serialized_ifc(source: Path, destination: Path, keep_ids: set[int],
                          notify=print, report_every_bytes: int = 64 * 1024 * 1024,
                          class_report: Path | None = None) -> dict:
-    """Copy non-entity text and keep only entity records whose STEP ID is retained.
-
-    Expects the standard IfcOpenShell serialization: STEP entities start at
-    the beginning of a line, and each record ends in a semicolon. Multiline
-    records are supported. It rejects unexpected record starts before a prior
-    record is complete and refuses to silently ignore malformed endings.
-    """
     source = Path(source)
     destination = Path(destination)
     if source.resolve() == destination.resolve():
@@ -55,9 +39,6 @@ def prune_serialized_ifc(source: Path, destination: Path, keep_ids: set[int],
     bytes_removed = Counter()
     current_class = None
     record_bytes = 0
-    # We recognize records with one entity starting per line, the representation
-    # produced by ifcopenshell.file.write(). Strings may contain semicolons but
-    # the *last* non-whitespace character of a complete record is the terminator.
     def finished(line):
         return line.rstrip().endswith(b';')
     try:
@@ -108,7 +89,6 @@ def prune_serialized_ifc(source: Path, destination: Path, keep_ids: set[int],
         raise
     missing_ids = sorted(keep_ids - found_keep_ids)
     if missing_ids or duplicate_ids:
-        # The diagnostics report survives, but an incomplete IFC is never published.
         diagnostics = {
             'expected_keep_records': len(keep_ids),
             'written_records': written,

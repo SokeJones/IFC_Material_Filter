@@ -1,4 +1,3 @@
-"""Phase 1A safety regression tests requiring no native IFC library."""
 import sys
 import unittest
 from pathlib import Path

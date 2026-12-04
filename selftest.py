@@ -1,4 +1,3 @@
-"""Headless frozen-executable smoke test for the Windows GitHub Actions runner."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,5 +32,4 @@ def run_selftest():
         artifacts = sorted(path.name for path in Path(tmp).iterdir() if path.name != src.name)
         assert artifacts == [dst.name], f'Unexpected artifacts: {artifacts}'
 
-    # Visible on CI console for a normal Python run; windowed EXE uses exit code.
     return True

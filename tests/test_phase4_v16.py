@@ -1,4 +1,3 @@
-"""v1.6 material name case sensitivity and read-only inventory tests."""
 import sys
 import tempfile
 import unittest
@@ -158,8 +157,6 @@ class ScannerIfcIntegration(unittest.TestCase):
         for schema in ('IFC2X3','IFC4','IFC4X3'):
             with self.subTest(schema=schema):
                 model, wall, brick_wall, direct, *_ = Phase2IfcIntegration._source(schema)
-                # Two names whose only difference is capitalization must remain
-                # distinguishable and return disjoint selection counts.
                 brick = next(m for m in model.by_type('IfcMaterial') if m.Name=='Brick')
                 brick.Name = 'concrete'
                 unused = next(m for m in model.by_type('IfcMaterial') if m.Name=='UnusedTypeMaterial')

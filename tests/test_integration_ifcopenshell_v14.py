@@ -1,6 +1,3 @@
-"""Runs on GitHub Windows builders with pinned IfcOpenShell installed.
-Skipped on local machines without IfcOpenShell.
-"""
 import sys
 import tempfile
 import unittest

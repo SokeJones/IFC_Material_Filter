@@ -1,4 +1,3 @@
-"""Regression checks for the GUI-only v1.5 update, safe on headless CI."""
 import ast
 import unittest
 from pathlib import Path

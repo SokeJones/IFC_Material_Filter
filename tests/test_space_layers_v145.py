@@ -1,4 +1,3 @@
-"""Tests v1.4.5 space/presentation rules on an actual IFC file when available."""
 import sys
 import tempfile
 import unittest
@@ -88,7 +87,6 @@ class SpaceLayerIntegration(unittest.TestCase):
 
 if __name__ == '__main__': unittest.main()
 
-# v1.4.6: the Windows integration runner executes this against real IfcOpenShell.
 @unittest.skipIf(ifcopenshell is None, 'Requires IfcOpenShell on GitHub Actions Windows runner')
 class ReparentedPlacementIntegration(unittest.TestCase):
     def test_reparent_preserves_global_placement_and_removes_space(self):

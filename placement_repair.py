@@ -1,15 +1,7 @@
-"""Conservative placement repair after spatial containment reparenting.
-
-World-space transformations are captured before removing spaces. When a new
-storey parent is specified, the relative axis placement is rebuilt directly:
-this avoids an IFC2X3 owner-history requirement in the geometry API and makes
-the intended PlacementRelTo explicit. The original global matrix is verified.
-"""
 from __future__ import annotations
 
 
 def _world_placement_si(model, placement):
-    """Global transform in metres using IfcOpenShell 0.8.5 APIs."""
     import ifcopenshell.util.placement
     import ifcopenshell.util.unit
     matrix = ifcopenshell.util.placement.get_local_placement(placement).copy()
@@ -23,13 +15,6 @@ def capture_world_placements(model, elements):
 
 
 def _explicitly_reparent(model, element, original_world_si, parent_placement):
-    """Rebuild a local placement relative to parent_placement, preserving world pose.
-
-    IfcLocalPlacement.PlacementRelTo and RelativePlacement are an independent
-    graph from IfcRelContainedInSpatialStructure; editing containment alone
-    does not guarantee the former is updated. Use standard IFC2X3/IFC4
-    IfcAxis2Placement3D and a matrix computed in *project units*.
-    """
     import numpy as np
     import ifcopenshell.util.placement
     import ifcopenshell.util.unit
@@ -38,8 +23,6 @@ def _explicitly_reparent(model, element, original_world_si, parent_placement):
     if placement is None or not placement.is_a('IfcLocalPlacement'):
         raise RuntimeError(f'Unsupported placement while reparenting {element.GlobalId}')
 
-    # A shared placement must not be mutated because this would move objects
-    # that were not part of the reparenting plan.
     shared = [obj for obj in model.get_inverse(placement)
               if obj.is_a('IfcProduct') and obj.id() != element.id()
               and getattr(obj, 'ObjectPlacement', None) == placement]
@@ -76,11 +59,6 @@ def _explicitly_reparent(model, element, original_world_si, parent_placement):
 
 
 def repair_reparented_placements(model, snapshots, tolerance=1e-7, parents=None):
-    """Reparent placements and verify world transform and placement parent.
-
-    An actual placement-parent mismatch is repaired, not just detected.
-    Unhandled placements and numerically changed placements fail closed.
-    """
     import numpy as np
     import ifcopenshell.api.geometry
 
@@ -91,10 +69,6 @@ def repair_reparented_placements(model, snapshots, tolerance=1e-7, parents=None)
             raise ValueError('Only product placements can be repaired')
         target = parents.get(element.id())
         if target is not None:
-            # A containment change does not update the independent placement
-            # hierarchy. Reconstruct the relative placement directly: the
-            # geometry API may require an IFC2X3 owner user/history and may
-            # retain the previous PlacementRelTo even when it succeeds.
             parent_placement = getattr(target, 'ObjectPlacement', None)
             _explicitly_reparent(model, element, old, parent_placement)
             placement = element.ObjectPlacement
@@ -102,8 +76,6 @@ def repair_reparented_placements(model, snapshots, tolerance=1e-7, parents=None)
                 raise RuntimeError(f'Placement parent mismatch for {element.GlobalId}; '
                                    'export safely aborted.')
         else:
-            # Preserve the previous behavior for callers not specifying a
-            # new spatial parent; it is not part of the space-removal path.
             ifcopenshell.api.geometry.edit_object_placement(
                 model, product=element, matrix=old, is_si=True,
                 should_transform_children=False)

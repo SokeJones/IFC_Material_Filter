@@ -1,4 +1,3 @@
-"""Filesystem safety and externally terminated run recovery; no IFC dependency."""
 import os
 import subprocess
 import sys

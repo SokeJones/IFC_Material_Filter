@@ -1,4 +1,3 @@
-"""Destination-side leftovers from old versions must never be deleted implicitly."""
 import sys
 import tempfile
 import unittest
@@ -19,7 +18,6 @@ class TemporarySafetyTests(unittest.TestCase):
             out = Path(folder) / 'result.ifc'
             legacy = out.with_name(out.stem + '.unpruned.incomplete.ifc')
             legacy.write_text('belonging to another run')
-            # B00 is reached; prior temp file is not a preflight blocker.
             with patch.object(batch_export, 'batch_filter', side_effect=RuntimeError('stop')), \
                  patch.dict(sys.modules, {'ifcopenshell': types.ModuleType('ifcopenshell')}):
                 with self.assertRaisesRegex(RuntimeError, 'stop'):

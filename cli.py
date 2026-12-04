@@ -1,10 +1,3 @@
-"""Command-line interface for IFC Material Filter.
-
-Examples:
-  python cli.py source.ifc filtered.ifc --material "Concrete;Steel"
-  python cli.py source.ifc --dry-run --material "Concrete"
-  python cli.py source.ifc filtered.ifc --material "Concrete" --save-reports
-"""
 import argparse
 from pathlib import Path
 

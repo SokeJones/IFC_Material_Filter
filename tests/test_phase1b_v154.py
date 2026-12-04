@@ -1,4 +1,3 @@
-"""Phase 1B: order-independent space removal and support-shell geometry rules."""
 import sys
 import unittest
 from pathlib import Path
@@ -58,7 +57,6 @@ class ShellInvariantTests(unittest.TestCase):
 @unittest.skipIf(ifcopenshell is None, 'Requires real IfcOpenShell on Windows runner')
 class NestedSpaceIntegration(unittest.TestCase):
     def test_repair_existing_containment_without_changing_world_coordinates(self):
-        """Real IFC2X3 case: direct containment edit leaves old placement parent."""
         import numpy as np
         import ifcopenshell.util.placement
         from placement_repair import capture_world_placements, repair_reparented_placements
@@ -98,7 +96,6 @@ class NestedSpaceIntegration(unittest.TestCase):
         parent = f.create_entity('IfcSpace', GlobalId=guid())
         child = f.create_entity('IfcSpace', GlobalId=guid())
         column = f.create_entity('IfcColumn', GlobalId=guid())
-        # Insertion order ensures parent is removed before child in old code.
         for a, b in ((project, storey), (storey, parent), (parent, child)):
             f.create_entity('IfcRelAggregates', GlobalId=guid(), RelatingObject=a,
                             RelatedObjects=[b])

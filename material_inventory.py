@@ -1,13 +1,3 @@
-"""Read-only IFC material inventory for v1.6.
-
-Use the same IfcMaterial graph walker and effective-material precedence as
-filter_engine. Counts reflect filtering with *one* material name at a time:
-direct assignment, type inheritance, or material-free descendants of
-matching aggregate/nest parents. They exclude support shells and openings.
-
-Never create geometry, modify IFC relationships, or write a file.
-"""
-
 from collections import Counter, deque
 from pathlib import Path
 from typing import Callable
@@ -20,11 +10,6 @@ PARENT_MODES = ('none', 'aggregates', 'aggregates+nests')
 
 def scan_model_materials(model, parent_mode='aggregates', notify: Callable[[str], None] = print,
                          material_getter=None):
-    """Scan a loaded IFC model without mutating it.
-
-    ``material_getter`` is injectable for library-independent unit tests.
-    Default is IfcOpenShell's get_material(element, should_inherit=...).
-    """
     if parent_mode not in PARENT_MODES:
         raise ValueError('Invalid parent mode')
     if material_getter is None:
@@ -75,8 +60,6 @@ def scan_model_materials(model, parent_mode='aggregates', notify: Callable[[str]
                 parents.setdefault(child.id(), []).append(parent)
 
     def parent_names(element):
-        # Mirrors filter_engine.matching_parent: stop climbing a branch when
-        # an ancestor has an effective material, even if its name is blank.
         pending = deque([element.id()])
         seen = {element.id()}
         matches = set()
@@ -129,7 +112,6 @@ def scan_model_materials(model, parent_mode='aggregates', notify: Callable[[str]
 
 
 def scan_ifc_materials(input_path, parent_mode='aggregates', notify=print):
-    """Open and inspect one source IFC. No output files are created."""
     import ifcopenshell
 
     src = Path(input_path).resolve()

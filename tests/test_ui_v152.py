@@ -1,4 +1,3 @@
-"""Static UI regression checks for the v1.5.2 polish release."""
 import ast
 import unittest
 from pathlib import Path

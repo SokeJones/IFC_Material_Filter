@@ -1,8 +1,3 @@
-"""Per-run LOCAL disk workspace and crash-recoverable staged publication.
-
-No IFC transformation logic lives here.  Recovery is cooperative: abnormal
-process termination is recovered on the next launch, not at the instant of exit.
-"""
 from __future__ import annotations
 
 import json
@@ -25,11 +20,10 @@ def _is_local_fixed(path: Path) -> bool:
     root = Path(path).anchor
     if not root or root.startswith('\\\\'):
         return False
-    return ctypes.windll.kernel32.GetDriveTypeW(str(root)) == 3  # DRIVE_FIXED
+    return ctypes.windll.kernel32.GetDriveTypeW(str(root)) == 3
 
 
 def workspace_root() -> Path:
-    """Choose a real local fixed disk on Windows (never network/UNC)."""
     candidates = [os.environ.get('LOCALAPPDATA'), os.environ.get('TEMP'),
                   os.environ.get('TMP'), os.environ.get('USERPROFILE')]
     if os.name != 'nt':
@@ -72,7 +66,6 @@ def _unlock(handle):
 
 
 def _safe_staging(metadata, run_id):
-    """Never remove files other than the exact staging name created by us."""
     destination = metadata.get('destination')
     if not destination:
         return None
@@ -82,7 +75,6 @@ def _safe_staging(metadata, run_id):
 
 
 def recover_abandoned(root=None, notify=print):
-    """Clean only valid, unlocked run-UUID workspaces; do not touch live runs."""
     root = Path(root) if root else workspace_root()
     recovered = 0
     if not root.is_dir():
@@ -111,8 +103,6 @@ def recover_abandoned(root=None, notify=print):
                         except OSError as error:
                             notify(f'WARNING: Abandoned destination staging file could not be removed: {error}')
                             raise
-                    # Keep metadata until all temporary content is deleted.
-                    # If deletion fails, the next launch can retry recovery.
                     for entry in child.iterdir():
                         if entry not in (lock_path, meta_path):
                             if entry.is_symlink() or entry.is_file():
@@ -153,7 +143,6 @@ class LocalWorkspace:
 
     def __enter__(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        # Explicit disk-space requirement: the source may expand in serialization.
         free = shutil.disk_usage(self.root).free
         required = max(1024**3, 3 * self.source_bytes + 512 * 1024**2)
         if free < required:
@@ -178,22 +167,18 @@ class LocalWorkspace:
             raise
 
     def publish(self, validated_ifc):
-        """Stage on destination filesystem; final name never exposes partial bytes."""
         src, dest = Path(validated_ifc), self.destination
         if dest.exists():
             raise FileExistsError(f'Final output already exists: {dest}')
         dest.parent.mkdir(parents=True, exist_ok=True)
         self.notify(f'Publishing validated IFC to destination: {dest}')
         try:
-            # x+b refuses stale or competing staging files.
             with self.staging.open('x+b') as out, src.open('rb') as source:
                 shutil.copyfileobj(source, out, length=8 * 1024 * 1024)
                 out.flush()
                 os.fsync(out.fileno())
             if dest.exists():
                 raise FileExistsError(f'Final output appeared during publication: {dest}')
-            # On Windows/SMB, rename into existing path fails. On POSIX,
-            # hardlink ensures no overwrite; rename fallback only on Windows.
             if os.name == 'nt':
                 os.rename(self.staging, dest)
             else:
@@ -214,8 +199,6 @@ class LocalWorkspace:
         except OSError as error:
             staging_clean = False
             self.notify(f'WARNING: Could not remove destination staging: {error}')
-        # Windows cannot unlink an open locked file. Remove everything else
-        # while owning the lock, then release it before deleting lock file.
         if self.directory.is_dir():
             try:
                 for entry in self.directory.iterdir():

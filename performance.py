@@ -1,4 +1,3 @@
-"""Stage timing, process RSS sampling (including native IfcOpenShell allocations), and counters."""
 from __future__ import annotations
 import csv
 import os
@@ -57,7 +56,6 @@ class PerformanceLog:
             self.notify(f'<<< {label}: {elapsed:.2f} s | RSS {after/2**20:.1f} MiB')
 
     def stop_sampling(self):
-        """Idempotently stop the sampler, including on early exceptions."""
         self._stop.set()
         if self._sample_thread and self._sample_thread.is_alive():
             self._sample_thread.join(timeout=1)

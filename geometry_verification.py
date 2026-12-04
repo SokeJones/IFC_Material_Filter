@@ -1,10 +1,3 @@
-"""Independent, opt-in geometry/placement comparison using supported IfcOpenShell APIs.
-
-Two IFCs are opened sequentially to avoid keeping the large source graph and the
-filtered graph in memory together. A geometry signature is a set of quantized
-world-space triangles (including multiplicities), independent of mesh ordering.
-Unsupported or failed triangulation is reported as UNVERIFIED, never PASS.
-"""
 from __future__ import annotations
 from collections import Counter
 from pathlib import Path
@@ -19,12 +12,6 @@ def _quantize(v, tolerance):
 
 
 def mesh_signature(vertices, faces, tolerance=0.0001):
-    """Hash a triangle multiset with vertices in global project units.
-
-    Unit convention is controlled by IfcOpenShell's geometry engine; callers
-    use the same settings for both IFC files. This is a tessellated comparison,
-    not a mathematical CAD BREP equality proof.
-    """
     pts = [_quantize(vertices[i:i+3], tolerance) for i in range(0, len(vertices), 3)]
     triangles = []
     for i in range(0, len(faces), 3):
@@ -43,20 +30,11 @@ def _placement_signature(product):
     placement = getattr(product, 'ObjectPlacement', None)
     if placement is None:
         return None
-    # Preserve the actual matrix: per-element quantization introduces false
-    # differences at rounding boundaries. Compare corresponding components
-    # numerically using the user-selected project-unit tolerance instead.
     matrix = ifcopenshell.util.placement.get_local_placement(placement)
     return [[float(value) for value in row] for row in matrix]
 
 
 def _placements_equivalent(a, b, tolerance):
-    """Compare world placement without rounding-boundary false mismatches.
-
-    The translation column is measured in project length units, whereas
-    orientation/matrix values are dimensionless. Relative tolerance is zero:
-    large global coordinates must not conceal a small but real displacement.
-    """
     if a is None or b is None:
         return a is None and b is None
     if len(a) != len(b):
@@ -80,8 +58,6 @@ def _scan_model(path, guids, tolerance, notify):
         raise RuntimeError(f'Unable to open IFC: {path}')
     settings = ifcopenshell.geom.settings()
     settings.set('use-world-coords', True)
-    # Disable opening subtraction only if explicitly requested in a future API.
-    # Both source and output always use the same triangulation settings.
     result = {}
     for i, guid in enumerate(sorted(guids), 1):
         try:
@@ -115,12 +91,6 @@ def _scan_model(path, guids, tolerance, notify):
 
 
 def compare_geometry(source, filtered, report_path=None, tolerance=0.0001, notify=print):
-    """Compare each output IfcElement against the original IFC by GlobalID.
-
-    Geometry is compared only when BOTH models successfully triangulate.
-    Unsupported geometry is explicitly listed as unverified. No output IFC
-    is modified. Full precision/identity of CAD surfaces is not asserted.
-    """
     source = Path(source)
     filtered = Path(filtered)
     if tolerance <= 0 or not math.isfinite(tolerance):

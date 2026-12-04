@@ -1,4 +1,3 @@
-"""Phase 3 m1/m2/m3/m5/m6/m7/m9/m11 contract and regression tests."""
 import csv
 import contextlib
 import io
@@ -174,8 +173,6 @@ class CountingTests(unittest.TestCase):
         model = ifcopenshell.file(schema='IFC4')
         a = model.create_entity('IfcCartesianPoint', Coordinates=(0.0, 0.0, 0.0))
         model.create_entity('IfcCartesianPoint', Coordinates=(2.0, 0.0, 0.0))
-        # IfcOpenShell 0.8.5 file objects are iterable but have no __len__.
-        # Check the actual diagnostic count instead of assuming a length API.
         reachable = {a.id()}
         expected = sum(1 for entity in model if entity.id() not in reachable)
         self.assertEqual(expected, 1)

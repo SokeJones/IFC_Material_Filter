@@ -1,8 +1,3 @@
-"""Material-based IFC extraction using IfcOpenShell and IfcPatch.
-
-Material names: case-sensitive exact matches (trimmed), OR across requested names.
-Parent aggregation/nesting material is a heuristic, not normative IFC inheritance.
-"""
 from __future__ import annotations
 
 import csv
@@ -18,12 +13,9 @@ from version import __version__
 
 
 def parse_materials(value: str | list[str]) -> list[str]:
-    """Accept newline/semicolon-delimited names; commas remain legal within names."""
     if isinstance(value, str):
         chunks = value.replace(';', '\n').splitlines()
     else:
-        # CLI argparse action="append" produces a list. Split each entry
-        # just like the multiline GUI input, preserving OR semantics.
         chunks = [part for item in value for part in item.replace(';', '\n').splitlines()]
     result, seen = [], set()
     for item in chunks:
@@ -35,10 +27,6 @@ def parse_materials(value: str | list[str]) -> list[str]:
 
 
 def find_matching_materials(roots, wanted: set[str]):
-    """Walk forward material subgraph; return all matching IfcMaterial names.
-
-    A material layer set can hold multiple actual materials.
-    """
     stack = list(roots)
     seen = set()
     found = set()
@@ -67,7 +55,6 @@ def find_matching_materials(roots, wanted: set[str]):
 
 
 def ensure_unique_element_globalids(elements):
-    """Require unambiguous IFC element identity before any export."""
     seen = set()
     for element in elements:
         gid = element.GlobalId
@@ -79,10 +66,6 @@ def ensure_unique_element_globalids(elements):
 
 
 def _material_suggestions(requested, available_names):
-    """Exact-case suggestions first; case-insensitive fuzzy lookup second.
-
-    Suggestions are advisory only: they never broaden material selection.
-    """
     available = sorted({(name or '').strip() for name in available_names if (name or '').strip()},
                        key=lambda name: (name.casefold(), name))
     casing = [name for name in available if name.casefold() == requested.casefold() and name != requested]
@@ -94,7 +77,6 @@ def _material_suggestions(requested, available_names):
 
 
 def assess_selection(selected, rows, wanted_names, available_names, notify=print):
-    """Fail on no matches; warn about partial *case-sensitive* mismatches."""
     available = list(available_names)
     if not selected:
         examples = []
@@ -154,8 +136,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
             raise FileExistsError(f'Output already exists: {existing[0]}')
         from local_workspace import recover_abandoned
         recover_abandoned(notify=notify)
-        # Older destination-side .incomplete files are deliberately never
-        # deleted automatically: ownership cannot be established safely.
     perf = PerformanceLog(notify, label='selection')
     try:
         notify(f'Loading model: {src.name}')
@@ -177,8 +157,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
             with perf.stage('02b Validate original IFC baseline'):
                 source_validation = full_validate(model, notify)
 
-        # Retrieve effective material: occurrence-level association takes precedence over type.
-        # IfcOpenShell's get_material() handles IFC2X3 and IFC4 type relationships.
         material_cache = {}
         def material_state(e):
             eid = e.id()
@@ -192,9 +170,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
                 material_cache[eid] = (root, source)
             return material_cache[eid]
 
-        # Multiple occurrences often share a single material layer set or type material.
-        # Cache by the material root entity rather than the occurrence to avoid
-        # repeatedly traversing the same material subgraph thousands of times.
         material_root_matches = {}
         def matches(e):
             root, _ = material_state(e)
@@ -232,7 +207,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
                     pmatches = matches(parent)
                     if pmatches:
                         return parent, kind, depth + 1, pmatches
-                    # Conflicting parent assignment is a boundary, don't skip past it.
                     if material_state(parent)[1] == 'none':
                         queue.append((pid, depth + 1))
             return None
@@ -283,8 +257,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
         for key, count in sorted(counts.items()):
             notify(f'  {key}: {count:,}')
 
-        # Parent shells preserve composition and placement for included descendants.
-        # Structural supporting openings are also preserved to avoid filling holes.
         with perf.stage('05 Supporting assemblies and openings'):
             shells = set()
             for sid in list(selected):
@@ -304,13 +276,8 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
             for rel in model.by_type('IfcRelVoidsElement'):
                 if rel.RelatingBuildingElement.id() in selected or rel.RelatingBuildingElement.id() in shells:
                     opening_ids.add(rel.RelatedOpeningElement.id())
-            # Retain openings but never count them as selected physical-material elements.
             keep_ids = selected | shells | opening_ids
 
-        # M5: The optional audit must describe the final retained IFC elements,
-        # not just the material-selection stage. A support shell/opening is
-        # retained even if it would not independently match the materials.
-        # Keep the original selection counts and KEEP-only expected_ids intact.
         row_by_guid = {row['global_id']: row for row in rows}
         for eid in shells - selected:
             row = row_by_guid[elem_by_id[eid].GlobalId]
@@ -328,9 +295,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
                     writer.writeheader()
                     writer.writerows(rows)
             notify(f'Audit CSV: {audit}')
-        # Keep the selection/baseline-validation timings separate from the
-        # engine timings in single-engine mode (m3). Neither CSV overwrites
-        # another; reporting remains entirely opt-in.
         timing_path = dst.with_suffix('.selection.timing.csv')
         if dry_run:
             perf.finish(timing_path if save_reports else None)
@@ -340,8 +304,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
                 'audit': str(audit), 'timing': str(timing_path) if save_reports else None,
                 'dry_run': True}
 
-        # Common selection shared between both engines. Each engine has an isolated
-        # output file and timing log. Batch reads a separate IFC instance.
         expected_ids = {r['global_id'] for r in rows if r['decision'] == 'KEEP'}
         support_openings = {elem_by_id[i].GlobalId for i in opening_ids if i in elem_by_id}
         support_shells = {elem_by_id[i].GlobalId for i in shells if i in elem_by_id}
@@ -392,11 +354,9 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
             except Exception as exc:
                 errors[name] = traceback.format_exc()
                 notify(f'{name} engine FAILED: {exc}')
-                # Do not suppress error in single-engine mode.
             finally:
                 results.setdefault(name, {})['timing'] = eng_perf.finish(
                     target_path.with_suffix('.timing.csv') if save_reports else None)
-        # Write even on partial failure to keep successful reference output usable.
         comparison = {
             'application_version': __version__, 'engine_mode': engine,
             'validation_mode': validation, 'input': str(src),
@@ -434,7 +394,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
             notify(f'Comparison: {comparison_file}')
         if errors:
             details = f'Details in {comparison_file}' if save_reports else 'See processing log.'
-            # Surface the actual engine exception rather than only 'engine failed'.
             engine_name, tb = next(iter(errors.items()))
             error_line = tb.strip().splitlines()[-1] if tb.strip() else 'Unknown error'
             raise RuntimeError(f'{engine_name} engine failed: {error_line}. {details}')
@@ -449,7 +408,6 @@ def export_ifc(input_path: str, output_path: str, materials: str | list[str],
                 'engines': results}
 
     finally:
-        # Failure before the normal finish() must not leave the RSS sampler running.
         perf.stop_sampling()
 
 
@@ -461,7 +419,6 @@ def output_paths(path: Path, engine: str) -> dict[str, Path]:
 
 
 def compare_outputs(ref_path, trial_path, selected_ids, source_represented):
-    """Structural parity check; geometric solids still require external comparison."""
     import ifcopenshell
     a = ifcopenshell.open(ref_path)
     b = ifcopenshell.open(trial_path)
@@ -472,7 +429,6 @@ def compare_outputs(ref_path, trial_path, selected_ids, source_represented):
     differences = [gid for gid in selected_ids if sa.get(gid) != sb.get(gid)]
     extra_a = {gid for gid in sa if gid not in selected_ids and not a.by_guid(gid).is_a('IfcOpeningElement')}
     extra_b = {gid for gid in sb if gid not in selected_ids and not b.by_guid(gid).is_a('IfcOpeningElement')}
-    # Support shells may differ as long as they have no geometry.
     invalid_extra_b = [g for g in extra_b if sb[g][1]]
     invalid_extra_a = [g for g in extra_a if sa[g][1]]
     good = not (differences or invalid_extra_a or invalid_extra_b)

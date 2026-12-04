@@ -1,8 +1,3 @@
-"""Bounded-memory diagnostics for experimental batch reachability.
-
-Only aggregate counters and bounded inverse-fanout samples are stored; never
-retain one diagnostic record per IFC entity on very large models.
-"""
 from __future__ import annotations
 from collections import Counter
 import heapq

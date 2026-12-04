@@ -1,4 +1,3 @@
-"""Frozen executable smoke-test report behavior (without native IFC dependencies)."""
 import sys
 import tempfile
 import unittest

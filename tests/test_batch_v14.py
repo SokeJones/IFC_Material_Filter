@@ -26,7 +26,6 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(reachable_ids([one,two]), {1,2,5})
         self.assertNotIn(unused.id(),reachable_ids([one,two]))
     def test_zero_id_transient_does_not_enter_serialized_keep_set(self):
-        # IFC inline/transient entities may report .id() == 0.
         real = Node(7)
         inline = Node(0, (real,))
         root = Node(1, (inline,))

@@ -1,4 +1,3 @@
-"""Verify B06/B07/B08/B11 path routing without requiring native IFC."""
 import json
 import sys
 import tempfile

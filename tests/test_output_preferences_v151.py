@@ -1,4 +1,3 @@
-"""Confirm routine output defaults and optional report-writing paths."""
 import ast
 import tempfile
 import unittest

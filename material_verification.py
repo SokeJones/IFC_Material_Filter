@@ -1,10 +1,3 @@
-"""Optional, read-only material-equivalence check for retained IFC elements.
-
-Uses IfcOpenShell's supported util.element.get_material(should_inherit=...) to
-resolve occurrence and type materials. Material-root graphs are compared by
-attribute values, not volatile STEP entity IDs. Source and output are opened
-sequentially to limit peak memory. No source or filtered IFC is modified.
-"""
 from __future__ import annotations
 
 import argparse
@@ -15,12 +8,6 @@ from pathlib import Path
 
 
 def _value_signature(value, active=None):
-    """Normalize material definitions and their constituent settings deterministically.
-
-    Cycles are marked rather than recursively expanded. STEP IDs are omitted.
-    IFC attribute names and values remain significant; references to type,
-    profile and material definition objects are compared structurally too.
-    """
     if active is None:
         active = set()
     if value is None or isinstance(value, (str, bool, int)):
@@ -32,7 +19,6 @@ def _value_signature(value, active=None):
     if isinstance(value, (tuple, list)):
         return [_value_signature(item, active) for item in value]
     if hasattr(value, 'is_a'):
-        # IFC simple/defined typed values may have is_a but no numeric STEP id.
         try:
             step = value.id()
         except (AttributeError, TypeError, RuntimeError):
@@ -57,7 +43,6 @@ def _value_signature(value, active=None):
 
 
 def effective_material(element, get_material, cache=None):
-    """Return effective direct/type material with canonical, ID-independent data."""
     direct = get_material(element, should_inherit=False)
     if direct is not None:
         root, origin = direct, 'direct'
@@ -66,7 +51,6 @@ def effective_material(element, get_material, cache=None):
         origin = 'type' if root is not None else 'none'
     if root is None:
         return {'origin': origin, 'material': None}
-    # Repeated elements commonly share the same root; no need to normalize again.
     key = (root.is_a(), root.id())
     if cache is not None and key in cache:
         signature = cache[key]
@@ -106,11 +90,6 @@ def _scan(path, guids, notify):
 
 
 def compare_materials(source, filtered, report_path=None, notify=print):
-    """Compare material definitions of every output IfcElement with source.
-
-    The subset is intentionally output elements only. Selection correctness is
-    established separately by the filtering audit and structural parity check.
-    """
     source = Path(source)
     filtered = Path(filtered)
     if source.resolve() == filtered.resolve():

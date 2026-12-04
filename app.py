@@ -1,7 +1,3 @@
-"""IFC Material Filter GUI: simple routine filtering and opt-in diagnostics.
-
-Keep engine logic in filter_engine unchanged. The GUI only dispatches to it.
-"""
 import queue
 import threading
 import time
@@ -32,7 +28,6 @@ class FilterApp(tk.Tk):
         self.dryvar = tk.BooleanVar(value=False)
         self.saveauditvar = tk.BooleanVar(value=False)
         self.savereportsvar = tk.BooleanVar(value=False)
-        # Normal use: only the previously benchmarked Batch Cleanup engine.
         self.enginevar = tk.StringVar(value='batch')
         self.validationvar = tk.StringVar(value='basic')
         self.statusvar = tk.StringVar(value='Ready to filter an IFC model.')
@@ -89,7 +84,6 @@ class FilterApp(tk.Tk):
         ttk.Entry(r, textvariable=self.outputvar).pack(side='left', fill='x', expand=True, padx=(0, 9))
         ttk.Button(r, text='Browse...', command=self._destination).pack(side='left')
 
-        # A centered primary action is easier to locate than a full-width button.
         primary_style = ttk.Style(self)
         primary_style.configure('Primary.TButton', font=('Segoe UI', 11, 'bold'), padding=(24, 10))
         action_row = ttk.Frame(outer)
@@ -107,13 +101,11 @@ class FilterApp(tk.Tk):
                   foreground='#666666').pack(anchor='w', pady=(17, 0))
 
     def _input_changed(self, *_):
-        # Works for Browse and manual edits; leave active worker progress intact.
         self._invalidate_material_scan()
         if not self._busy():
             self._reset_status()
 
     def _scan_settings_changed(self, *_):
-        # Counts can change when aggregate/nest inheritance mode changes.
         self._invalidate_material_scan()
 
     def _invalidate_material_scan(self):
@@ -267,8 +259,6 @@ class FilterApp(tk.Tk):
                                  'and choose an output file for IFC export.')
             return
         if not outfile and self.dryvar.get():
-            # Audit-only writes an audit CSV alongside the source. No output
-            # IFC pathname needs to be entered or actually created.
             source_path = Path(infile)
             outfile = str(source_path.with_name(source_path.stem + '_filtered.ifc'))
         if not Path(infile).is_file():
@@ -289,7 +279,6 @@ class FilterApp(tk.Tk):
         self.worker.start()
 
     def _start_material_scan(self):
-        """Scan explicitly; never reopen a multi-GB source automatically."""
         if self._busy():
             messagebox.showwarning('Processing', 'Finish the current operation first.')
             return
@@ -324,7 +313,6 @@ class FilterApp(tk.Tk):
             self.q.put(('error', traceback.format_exc()))
 
     def _show_material_scan(self, result):
-        """Read-only inventory; selected exact names replace the main filter field."""
         if self.material_scan_window is not None and self.material_scan_window.winfo_exists():
             self.material_scan_window.lift()
             return
@@ -417,7 +405,6 @@ class FilterApp(tk.Tk):
             if self._busy():
                 messagebox.showwarning('Processing', 'Finish the current operation first.', parent=win)
                 return
-            # Preserve inventory list ordering rather than arbitrary set order.
             names = [entry['name'] for entry in result['materials'] if entry['name'] in chosen_names]
             self.materials.delete('1.0', 'end')
             self.materials.insert('1.0', '\n'.join(names))
@@ -535,7 +522,6 @@ class FilterApp(tk.Tk):
                 elif kind == 'error':
                     self._log('ERROR\n' + str(data))
                     self._finish('Processing failed. See processing log.')
-                    # Last traceback line contains the actionable exception.
                     detail = str(data).strip().splitlines()[-1] if str(data).strip() else 'Unknown error'
                     messagebox.showerror('Processing failed',
                                          f'{detail}\n\nFull details: Advanced options > '
@@ -553,8 +539,6 @@ def main(argv=None):
         FilterApp().mainloop()
         return 0
 
-    # The Windows executable is built --windowed; stdout/stderr may be absent.
-    # Write a result file that the CI runner can inspect, including failures.
     if '--selftest-report' not in argv:
         raise SystemExit('A --selftest-report PATH is required with --selftest.')
     pos = argv.index('--selftest-report')

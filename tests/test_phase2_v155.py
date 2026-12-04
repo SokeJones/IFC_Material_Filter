@@ -1,8 +1,3 @@
-"""Phase 2 semantic preservation tests (M1, M2, M5, M6, M9).
-
-Pure graph tests run everywhere. Synthetic IFC2X3, IFC4, IFC4X3 fixtures
-run with pinned IfcOpenShell on GitHub's Windows runner.
-"""
 import sys
 import tempfile
 import unittest
@@ -95,8 +90,6 @@ class Phase2GraphTests(unittest.TestCase):
         layer_set = MockNode(5, 'IfcMaterialLayerSet')
         layer_prop = MockNode(6, 'IfcMaterialProperties', refs=(layer_set,))
         graph = MockGraph(inverse={1: [prop, unused], 3: [aspect], 5: [layer_prop]})
-        # This isolated graph includes both properties as inverse references;
-        # in real IFC the wrong-material association is not an inverse of mat.
         graph.inverse[1] = [prop]
         live = reachable_ids([mat, shape, layer_set], graph)
         self.assertEqual(live, {1, 2, 3, 4, 5, 6})
@@ -160,8 +153,6 @@ class Phase2IfcIntegration(unittest.TestCase):
                                   ContextType='Model', CoordinateSpaceDimension=3,
                                   WorldCoordinateSystem=frame)
         project.RepresentationContexts = [context]
-        # An orphan type has its own mapped geometry. For IFC4+ M1 this
-        # resource must disappear with the unused type declaration.
         unused_box = f.create_entity('IfcBoundingBox',
                                       Corner=f.create_entity('IfcCartesianPoint',
                                           Coordinates=(0., 0., 0.)),
@@ -254,8 +245,6 @@ class Phase2IfcIntegration(unittest.TestCase):
         for schema in ('IFC2X3', 'IFC4', 'IFC4X3'):
             with self.subTest(schema=schema):
                 f, wall, drop, direct, used_type, unused_type = self._source(schema)
-                # M6: retain nonphysical context via an existing spatial
-                # containment relationship without treating it as material.
                 annotation = f.create_entity('IfcAnnotation',
                                             GlobalId=ifcopenshell.guid.new(),
                                             Name='Plan reference')

@@ -1,10 +1,7 @@
-"""Targeted validation evidence for orphan local placements."""
-
 def orphan_placement_diagnostics(model, limit=500):
     errors = []
     total = 0
     for placement in model.by_type('IfcLocalPlacement'):
-        # IFC2X3/IFC4 inverse cardinality is PlacesObject SET [1:1].
         products = tuple(getattr(placement, 'PlacesObject', ()) or ())
         if products:
             continue

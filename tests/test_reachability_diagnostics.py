@@ -34,8 +34,6 @@ class DiagnosticTests(unittest.TestCase):
         class FakeModel:
             def get_inverse(self, obj):
                 return [inverse] if obj.id() == 1 else []
-        # Unit test's Node is_a implements exact identity, but the algorithm
-        # uses polymorphic IfcObjectDefinition checks. Use a simple subclass.
         class Owner(Node):
             def is_a(self, target=None):
                 if target in ('IfcObjectDefinition','IfcTypeObject'):

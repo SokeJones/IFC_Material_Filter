@@ -1,4 +1,3 @@
-"""Structural validation of filtered IFCs; does not replace viewer geometry checks."""
 import logging
 
 class ErrorCounter(logging.Handler):
@@ -17,11 +16,6 @@ class ErrorCounter(logging.Handler):
 
 
 def full_validate(model, notify=print):
-    """IfcOpenShell schema/attribute/cardinality checks, no expensive WHERE rules.
-
-    Pre-existing source errors may survive filtering; report rather than silently
-    pretending that a successful parse means a valid IFC.
-    """
     import ifcopenshell.validate
     logger = logging.getLogger('ifc_material_filter_schema_validation')
     logger.setLevel(logging.WARNING)

@@ -1,8 +1,3 @@
-"""IfcPatch extraction + conservative structural verification for IFC Material Filter.
-
-No deletion is performed on the source graph. Selection query consists only of
-known GlobalIDs; IfcPatch's ExtractElements constructs the new document.
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,7 +5,6 @@ from contextlib import nullcontext
 
 
 def selection_query(globalids: set[str]) -> str:
-    """IfcOpenShell selector accepts comma-separated 22-character GlobalIDs."""
     if not globalids:
         raise ValueError('No matching elements: refusing to export an empty IFC.')
     invalid = [s for s in globalids if len(s) != 22 or not all(c.isalnum() or c in '_$' for c in s)]
@@ -20,7 +14,6 @@ def selection_query(globalids: set[str]) -> str:
 
 
 def extract_selected(model, input_path: str, requested: set[str], notify=print):
-    """Return separate model containing selected GUIDs via documented IfcPatch recipe."""
     import ifcpatch
     query = selection_query(requested)
     notify(f'Extracting {len(requested):,} GlobalIDs with IfcPatch ExtractElements...')
@@ -28,19 +21,14 @@ def extract_selected(model, input_path: str, requested: set[str], notify=print):
         'input': input_path,
         'file': model,
         'recipe': 'ExtractElements',
-        'arguments': [query, False],  # do not merge assets by name
+        'arguments': [query, False],
     })
 
 
 def strip_unselected_assembly_geometry(output, selected_ids: set[str], notify=print):
-    """IfcPatch may retain assembly parents; leave them as hierarchy-only shells.
-
-    Never remove spatial objects or selected products. No graph deletion here.
-    """
     cleared = []
     for element in output.by_type('IfcElement'):
         if element.GlobalId not in selected_ids and element.is_a('IfcProduct'):
-            # An unselected IfcOpeningElement is handled separately by validation.
             if element.is_a('IfcOpeningElement'):
                 continue
             if element.Representation is not None:
@@ -52,7 +40,6 @@ def strip_unselected_assembly_geometry(output, selected_ids: set[str], notify=pr
 
 
 def validate_extraction(output, original_schema: str, expected_ids: set[str]):
-    """Check preservation and selection isolation; does not prove geometric identity."""
     if output.schema.upper() != original_schema.upper():
         raise RuntimeError(f'IFC schema changed: {original_schema} -> {output.schema}')
     by_gid = {e.GlobalId: e for e in output.by_type('IfcElement')}
@@ -64,7 +51,6 @@ def validate_extraction(output, original_schema: str, expected_ids: set[str]):
     for gid in unexpected:
         elem = by_gid[gid]
         if elem.is_a('IfcOpeningElement'):
-            # ExtractElements may rebuild needed openings used for voids.
             continue
         if elem.Representation is not None:
             raise RuntimeError(f'Unexpected physical element has geometry: {elem.is_a()} {gid}')
@@ -100,8 +86,6 @@ def _export_and_validate_in_workspace(model, input_path, dest, expected_ids, ope
     from validation_v14 import full_validate
     temp = workspace.pruned
     original_schema = model.schema
-    # Include openings to preserve voids even if they have no matching material.
-    # This avoids relying on recipe-specific implicit opening behaviour.
     extract_ids = expected_ids | opening_ids
     def stage(label):
         return timings.stage(label) if timings is not None else nullcontext()
@@ -121,7 +105,6 @@ def _export_and_validate_in_workspace(model, input_path, dest, expected_ids, ope
             raise RuntimeError('Could not reopen exported IFC')
         with stage('11 Validate IDs, schema and geometry references'):
             report = validate_extraction(check, original_schema, extract_ids)
-            # Legacy-compatible fallback for direct callers without precomputed ids.
             if source_represented is None:
                 source_represented = {
                     e.GlobalId for e in model.by_type('IfcElement')

@@ -1,0 +1,480 @@
+# IFC Material Filter — Documentation
+
+Version described: **1.6.2** (`version.py`).
+
+This file explains how the software works internally. For a quick start, see `README.md`. Detailed notes for each release are in the `RELEASE_*`, `PHASE_*` and `HOTFIX_*` files.
+
+---
+
+## 1. Overview
+
+IFC Material Filter takes a large IFC building model and writes a **new, smaller IFC**. The new file contains only the physical elements (`IfcElement`) whose material matches one or more material names you enter, for example `Concrete` or `Steel`. The original IFC is never modified or overwritten.
+
+The project includes:
+
+- a **Tkinter desktop GUI** (`app.py`), which is built into a portable Windows EXE by GitHub Actions
+- a **command-line interface** (`cli.py`)
+- a shared **filter engine** (`filter_engine.py`), which decides *what* to keep
+- two **export engines**, which decide *how* the smaller IFC is written:
+  - **Batch Cleanup** (`batch_export.py`, the default): edits an in-memory copy of the model, then streams the saved STEP text and drops unreachable records (`step_prune.py`)
+  - **IfcPatch** (`extract_export.py`, a reference engine): builds a new model with IfcPatch's `ExtractElements` recipe
+- **optional tools**: a material inventory scanner and checks that compare geometry and materials between the source and the filtered file
+- **infrastructure**: a local scratch workspace with crash recovery, timing and memory logging, validation helpers, and a self-test for the frozen EXE
+
+### How the parts fit together
+
+```
+ app.py (GUI) ─┐
+               ├─> filter_engine.export_ifc()
+ cli.py ───────┘        │
+                        │ 1. open the source IFC, choose the elements to keep (material rules)
+                        │ 2. add support shells and openings
+                        │ 3. optionally write the audit CSV
+                        │
+                        ├─> batch_export.export_batch()        (engine = batch, default)
+                        │      ├─ local_workspace.LocalWorkspace  (local temp folder + safe publish)
+                        │      ├─ placement_repair               (keeps positions when spaces are removed)
+                        │      ├─ reachability_diagnostics       (optional report)
+                        │      ├─ step_prune.prune_serialized_ifc
+                        │      ├─ extract_export.validate_extraction
+                        │      └─ validation_v14 / validation_v146 (Full validation only)
+                        │
+                        └─> extract_export.export_and_validate() (engine = ifcpatch)
+                               └─ local_workspace.LocalWorkspace
+
+ app.py "Material tools"     ─> material_inventory.scan_ifc_materials()
+ app.py "Verification tools" ─> geometry_verification.compare_geometry()
+                                material_verification.compare_materials()
+ every engine stage          ─> performance.PerformanceLog (timing, RAM, counters)
+ app.py --selftest           ─> selftest.run_selftest()
+```
+
+---
+
+## 2. What happens during one filtering run
+
+All steps run inside `filter_engine.export_ifc()`. The numbered labels, such as `01` or `B06`, are the stage names that appear in the processing log and in the timing CSVs.
+
+### 2.1 Pre-checks (before the IFC is opened)
+
+- Material names are parsed. Names are split on new lines and `;`, trimmed, and duplicates removed. Commas stay part of a name. If no names remain, the run stops.
+- The engine, validation level and parent mode are checked against their allowed values.
+- The input file must exist. The input, output and audit paths must all be different.
+- If any output file already exists, the run stops with `FileExistsError`. **Nothing is ever overwritten.**
+- `local_workspace.recover_abandoned()` deletes local workspaces left behind by earlier runs that crashed.
+
+### 2.2 Selection (stages 01–06)
+
+| Stage | What it does |
+|---|---|
+| 01 Open source IFC | `ifcopenshell.open()` |
+| 02 Index physical elements | Lists every `IfcElement`. If two elements share a `GlobalId`, the run stops, because a duplicate ID makes the selection ambiguous. |
+| 02b | **Full validation only:** validates the source first, so its errors can be compared with the output's later. |
+| 03 Build parent relationship index | Maps each child to its parents through `IfcRelAggregates` and `IfcRelNests`. |
+| 04 Material selection and audit rows | Decides for each element whether to keep it (the rules are below). |
+| 05 Supporting assemblies and openings | Adds parent "shells" and openings (see below). |
+| 06 Write audit CSV | Only when **Save audit CSV** is on or in **Audit only** mode. |
+
+**Selection rules (stage 04), applied to each `IfcElement`:**
+
+1. **Find the element's effective material.** A material assigned directly to the element wins (`get_material(should_inherit=False)`). If there is none, the material from the element's type is used (`should_inherit=True`). If neither exists, the element has no material.
+2. **Search the material tree for matching names.** `find_matching_materials()` walks the material structure (layer sets, layers, constituent sets, profile sets and so on) and collects every `IfcMaterial.Name` that **exactly** matches a requested name. The comparison is case-sensitive, and only leading and trailing spaces are trimmed. One layer set can match several names. Results are cached per material root, because many elements share the same layer set.
+3. **Decide:**
+   - The element's own material matches → **KEEP**, with reason `direct` or `type`.
+   - The element has a material, but it doesn't match → **REMOVE** (`excluded_other_material`). Its parents are *not* checked.
+   - The element has no material, and parent mode is not `none` → walk up its parents, breadth-first. The first ancestor whose own material matches selects the element (`parent_aggregate` or `parent_nest`). The walk continues past an ancestor **only if that ancestor has no material at all**. An ancestor with a non-matching material stops that branch.
+   - Otherwise → **REMOVE** (`excluded_no_material`).
+4. **Check the result.** If no element matched, the run stops. The error suggests similar names, such as a version with different capitalisation or a near match. If only some names matched, a warning lists the unmatched names, and the export continues with the ones that did match.
+
+**Support objects (stage 05):**
+
+- **Support shells.** Every ancestor of a kept element that is itself an `IfcElement` is retained. Both aggregate and nest relations count here, whatever the parent mode. This keeps the assembly structure and the placement chain intact. The shell's own geometry is removed later, so it doesn't appear in a viewer.
+- **Support openings.** Every `IfcOpeningElement` that voids a kept element or a shell is retained, so holes in walls stay holes.
+- In the audit, these objects have decision `KEEP_SUPPORT` with reason `support_shell` or `support_opening`. They are **not** counted as selected.
+
+**Audit CSV columns:** `global_id, ifc_class, name, decision (KEEP/REMOVE/KEEP_SUPPORT), reason, matched_materials, parent_global_id, parent_distance`. The file is UTF-8 with a BOM, so Excel opens it correctly.
+
+In **Audit only** (`dry_run`) mode, the run stops here and returns the counts.
+
+### 2.3 Batch Cleanup engine (default, stages B-0 to B11)
+
+Batch Cleanup does not copy the wanted elements into a new model. It deletes the unwanted ones and their relationships from a fresh copy of the source, saves the result to STEP, and then streams that file, keeping only the records that are still reachable. This is much faster than calling `model.remove()` millions of times.
+
+| Stage | What it does |
+|---|---|
+| B-0 | Frees the selection model, caches and indexes, then runs garbage collection to lower peak memory use. |
+| B-1 | Opens a **second, independent** copy of the source IFC. The engine never edits the model used for selection. |
+| (workspace) | Creates a local scratch folder and checks that there is enough free disk space (see `local_workspace.py`). |
+| B01 | Lists the elements to remove: everything that is neither selected nor a support object. |
+| B02 | `detach_and_remove_product()` for each element: removes the element from every relationship that refers to it, deletes relationships that become empty, then deletes the element. Shared resources, such as property sets used by other elements, are **not** deleted here. |
+| B03 | Removes `Representation` from every retained element that isn't selected and isn't an opening, which turns support shells into geometry-free shells. Then checks that no shell still has geometry, including mapped geometry inherited from its type. |
+| B03a | **Removes all `IfcSpace` objects.** Elements contained in a space are moved to the space's ancestor `IfcBuildingStorey`, and their placements are rebuilt so their real-world position doesn't change (`placement_repair.py`). If a space contains elements but has no ancestor storey, the export stops. |
+| B03a1 | IFC4 and later only: removes product types that no element uses any more from `IfcRelDeclares`, because otherwise the project would keep their geometry and materials alive. Other declarations are kept. |
+| B03b | Trims presentation layers so they refer only to geometry of retained elements or their types, and deletes layers that end up empty. Otherwise a shared layer would keep deleted geometry reachable. |
+| B04 | Builds the **set of reachable records**. The starting points are `IfcProject`, every spatial structure element except spaces, and the retained elements. From there it follows every forward reference, and a limited list of reverse references (see below). |
+| B05 | Counts unreachable records. This is for the log only. |
+| B06 | Writes the edited model to `unpruned.ifc` in the local workspace. |
+| B07 | `step_prune.prune_serialized_ifc()` copies the STEP text and keeps only reachable records. Optionally it writes a CSV of kept and removed bytes per IFC class. |
+| B08 | Reopens the pruned file. |
+| B09 | `validate_extraction()`: the schema is unchanged; every required GlobalId is present; no unexpected element has geometry; selected elements that had geometry in the source still have it; support shells have no geometry. |
+| B10 | **Full validation only:** IfcOpenShell schema validation plus orphan-placement diagnostics. |
+| B11 | `LocalWorkspace.publish()`: copies the file to a temporary staging name next to the destination, flushes it to disk, then renames it to the final name. |
+
+**Reverse references followed in B04.** Forward references alone would miss data that points *to* a retained object:
+
+- object or type definitions → every `IfcRelationship` that points to them (property sets, materials, types, containment and so on)
+- representation items and representations → `IfcStyledItem`, presentation layer assignments
+- `IfcMaterial` → `IfcMaterialDefinitionRepresentation`, `IfcMaterialProperties`
+- other `IfcMaterial*` entities → `IfcMaterialProperties`
+- `IfcProductDefinitionShape` and `IfcRepresentationMap` → `IfcShapeAspect`
+
+Records with an ID of 0 or less are inline values that aren't written to the file. They are followed but never added to the keep set; `#0` is rejected explicitly.
+
+### 2.4 IfcPatch engine (reference, stages 07–13)
+
+| Stage | What it does |
+|---|---|
+| 07 | `ifcpatch.execute(recipe='ExtractElements')` with a selector built from every kept GlobalId, including openings. Assets are not merged by name. |
+| 08 | Removes geometry from elements that were not selected, which IfcPatch keeps as assembly parents. Openings keep their geometry. |
+| 09–11 | Writes the file to the local workspace, reopens it, and runs `validate_extraction()` plus the same check that no geometry was lost. |
+| 12 | **Full validation only:** schema validation. |
+| 13 | Safe publish to the destination, as in B11. |
+
+### 2.5 "Both" mode
+
+Runs IfcPatch first, then Batch, and writes `<name>_ifcpatch.ifc` and `<name>_batch.ifc`. Afterwards, `compare_outputs()` checks that every selected GlobalId has the same class and the same "has geometry" flag in both files, and that neither file contains extra non-opening elements with geometry. If the Batch file is more than 1.5 times the size of the IfcPatch file, a warning is logged. If the two outputs don't match, the run fails.
+
+---
+
+## 3. File by file
+
+### Application entry points
+
+#### `app.py` — desktop GUI (Tkinter)
+- **`FilterApp(tk.Tk)`** is the main window. Its fields are input IFC, material names (multi-line text box) and output IFC, plus the **Filter IFC** button, an indeterminate progress bar and a status line. On startup, `recover_abandoned()` runs in a background thread.
+- **Threading model:** all heavy work runs in a daemon `threading.Thread`. The worker sends `(kind, data)` messages to `self.q`. `_poll()` reads the queue every 120 ms on the Tk thread and updates the GUI. Message kinds are `log`, `done`, `scan_done`, `geometry_done`, `materials_done` and `error`.
+- **Main methods:**
+  - `_start()` checks the inputs, refuses existing output files, and starts `_work()`, which calls `export_ifc()`.
+  - `_advanced_settings()` opens the **Export settings** window: engine, validation level, parent mode, Save audit CSV, Save detailed reports, and Audit only.
+  - `_start_material_scan()`, `_scan_work()` and `_show_material_scan()` open the material inventory window. It has a case-insensitive search and multi-select, and **Use selected materials** fills the material field with the exact names. Results are cached by `_source_fingerprint()`, which combines path, size, modification time and parent mode. Changing any of these discards the cache.
+  - `_begin_verification(kind)` and `_verify_work()` ask for the filtered IFC and run geometry or material verification.
+  - `_open_log()`, `_log()`, `_save_log()` and `_copy_log()` handle the processing log window. Every message is stored in `self.log_lines` with a timestamp.
+  - `_begin()` and `_finish()` disable or enable the controls, start or stop the progress bar, and show the elapsed time.
+- **`main(argv)`** starts the GUI normally. With `--selftest --selftest-report PATH`, it runs `selftest.run_selftest()` without a window and writes `PASS` or `FAIL` plus a traceback to `PATH`. A windowed EXE has no console, so CI reads this file instead.
+
+#### `cli.py` — command line
+- **`build_parser()`** defines these options:
+  - `input`, plus `output`, which is optional with `--dry-run`
+  - `--material`, which can be repeated and is split like the GUI field
+  - `--parent-mode`, `--engine`, `--validation` and `--dry-run`
+  - `--save-audit` and `--save-reports`
+  - `--no-audit` and `--no-reports`, which are deprecated and do nothing (they are already the defaults)
+- **`main(argv)`** calls `export_ifc()` with the same defaults as the GUI. Without an output path in dry-run mode, it uses `<input>_filtered.ifc` as the base name for the audit.
+
+### Core logic
+
+#### `filter_engine.py` — selection and orchestration
+| Function | Input → Output | Purpose |
+|---|---|---|
+| `parse_materials(value)` | string or list → list of unique, trimmed names | Splits on new lines and `;`. Commas are allowed inside names. |
+| `find_matching_materials(roots, wanted)` | material root entities and a set of names → set of matched names | Depth-first walk over `IfcMaterial*` entities only, safe against cycles. |
+| `ensure_unique_element_globalids(elements)` | elements → None, or raises `ValueError` | Refuses models with duplicate element GlobalIds. |
+| `_material_suggestions(requested, available)` | name and available names → up to 3 suggestions | Same-letters-different-case matches first, then fuzzy matches (`difflib`, cutoff 0.6). For messages only; it never changes the selection. |
+| `assess_selection(selected, rows, wanted, available, notify)` | → list of unmatched names | Stops when nothing matched; warns when only some names matched. |
+| `export_ifc(input_path, output_path, materials, parent_mode='aggregates', audit_path=None, dry_run=False, notify=print, engine='batch', validation='basic', save_audit=False, save_reports=False)` | → result dict (`selected`, `total`, `counts`, `unmatched_materials`, `audit`, `comparison`, `selection_timing`, `engines`) | **Main public API**, used by both the GUI and the CLI. Runs everything in section 2. |
+| `output_paths(path, engine)` | → `{engine_name: Path}` | Returns `_ifcpatch.ifc` and `_batch.ifc` for `both`; otherwise the given path. |
+| `compare_outputs(ref, trial, selected_ids, source_represented)` | → parity dict | Structural comparison for "Both" mode. It does not compare geometry. |
+
+#### `batch_export.py` — Batch Cleanup engine
+| Function | Purpose |
+|---|---|
+| `detach_and_remove_product(model, product)` | Removes one product and repairs every relationship that pointed to it. If anything other than an `IfcRelationship` refers to the product, it aborts, because that case is unexpected. |
+| `forward_refs(entity)` | Yields the entity references in an entity's attributes, including those inside lists. |
+| `_space_ancestor_storey(space)` | Walks up `Decomposes` to find an existing `IfcBuildingStorey`. It never guesses one. |
+| `remove_unselected_spaces(model, notify)` → `(spaces_removed, references_moved)` | **Plans** every move before changing anything: it records positions, points containment at the storey, rebuilds placements, then deletes every space. |
+| `assert_support_shells_geometry_free(model, selected, support)` | Raises if a non-opening shell has its own geometry or geometry from its type. |
+| `_geometry_roots_of_retained(model, keep)` | The representations and type `RepresentationMaps` of retained elements. |
+| `restrict_presentation_layers(model, keep, notify)` → `(changed, removed, kept)` | B03b, described above. |
+| `prune_unused_type_declarations(model, notify)` → `(entries, relations)` | B03a1, described above. Skipped for IFC2X3. |
+| `retained_context_product_counts(model)` | Counts retained `IfcProduct`s that are neither elements nor spatial structure, such as grids and annotations. Reported for information. |
+| `live_roots(model, keep)` | The starting points for B04. |
+| `reachable_ids(roots, model=None, diagnostics=None, notify=None)` → set of STEP IDs | Walk over forward references and the allowed reverse references. Without `model`, it follows forward references only. |
+| `count_unreachable_entities(model, reachable)` | Diagnostic count. IfcOpenShell 0.8.5 has no `len(model)`, so it iterates. |
+| `batch_filter(model, retained, support, notify, timings, diagnostics)` | Runs B01–B05 and returns statistics plus `reachable_entity_ids`. |
+| `export_batch(model, output_path, expected_ids, opening_ids, source_represented, ...)` | Public entry point. Opens a `LocalWorkspace` and runs `_export_batch_in_workspace()`, which covers B00–B11. On any error, it deletes the partial files and re-raises the error. |
+
+Note: `opening_ids` in `export_batch` actually receives **openings and shells together**, the full support set.
+
+#### `extract_export.py` — IfcPatch engine and shared validation
+| Function | Purpose |
+|---|---|
+| `selection_query(globalids)` | Builds a comma-separated GlobalId selector. It rejects an empty set and IDs that are not 22 characters from `[A-Za-z0-9_$]`. |
+| `extract_selected(model, input_path, requested, notify)` | Runs IfcPatch `ExtractElements`. |
+| `strip_unselected_assembly_geometry(output, selected, notify)` | Stage 08, described above. |
+| `validate_extraction(output, original_schema, expected_ids)` → report dict | **Used by both engines.** Checks the schema, missing IDs, and unexpected elements with geometry, and returns `selected_count`, `physical_count`, `nonselected_shells_or_openings`, `selected_without_representation` and `output_geometry_refs`. |
+| `export_and_validate(...)` | Public entry point: runs stages 07–13 in a `LocalWorkspace`. |
+
+#### `step_prune.py` — fast STEP record filter
+- **`prune_serialized_ifc(source, destination, keep_ids, notify, report_every_bytes=64 MiB, class_report=None)`** → `{records_kept, records_removed, input_bytes, output_bytes}`.
+- It reads the STEP file line by line. A line that matches `#<id>=<CLASS>(` starts a record, and the record ends at the line whose last non-blank character is `;`, so multi-line records work. Header, `DATA;` and footer lines are copied unchanged.
+- **It refuses output (fail-closed)** in these cases:
+  - the destination already exists
+  - the keep set is empty or contains an ID ≤ 0
+  - a new record starts before the previous one has ended
+  - the last record is truncated
+  - a kept ID was not found in the file
+  - the file contains duplicate STEP IDs
+
+  For the last two cases it writes `<dest>.step_prune_diagnostics.json` and deletes the output.
+- It assumes the line layout that `ifcopenshell.file.write()` produces. It is not a general STEP parser.
+
+#### `placement_repair.py` — keeps positions when spaces are removed
+- `_world_placement_si(model, placement)` returns the 4×4 world matrix in metres.
+- `capture_world_placements(model, elements)` returns a list of `(element, world matrix)` pairs, captured **before** anything changes.
+- `_explicitly_reparent(model, element, world_si, parent_placement)` calculates the relative placement against the storey's placement (`np.linalg.solve`), builds a new `IfcAxis2Placement3D` with re-normalised axes, and sets `PlacementRelTo`. It refuses if the placement is shared with another product.
+- `repair_reparented_placements(model, snapshots, tolerance=1e-7, parents=None)` → number repaired. For each element, it either reparents the placement explicitly (when a target storey is given) or calls `ifcopenshell.api.geometry.edit_object_placement`. It then checks that the world matrix hasn't changed by more than `tolerance`, and raises if it has.
+
+#### `local_workspace.py` — local scratch folder, safe publish and crash recovery
+- **`workspace_root()`** returns `<local folder>\IFCMaterialFilter\Work`. On Windows, the first of `LOCALAPPDATA`, `TEMP`, `TMP` or `USERPROFILE` that is on a **fixed local disk** is used, checked with `GetDriveTypeW == DRIVE_FIXED`. Network and UNC paths are refused. On POSIX, it uses `XDG_CACHE_HOME`, falling back to the system temp folder.
+- **`LocalWorkspace(destination, root=None, notify=print, source_bytes=0)`** is a context manager.
+  - When it starts, it checks free space against `max(1 GiB, 3 × source size + 512 MiB)` and creates `run-<uuid>/`. It holds an exclusive OS lock on `.run.lock` (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) and writes `run.json` containing the owner, ID and destination.
+  - Attributes: `raw` is `unpruned.ifc` and `pruned` is `pruned.ifc`, both in the run folder.
+  - `publish(validated_ifc)` copies the file to `<dest>.<uuid>.publishing.incomplete.ifc` next to the destination. It opens that file with `x` mode, so it fails if the file exists, then calls `fsync`. Finally it renames the file to the destination on Windows, or creates a hardlink and unlinks the staging name on POSIX. A destination that already exists is never replaced.
+  - On exit, it always removes the staging file and the run folder contents, then releases the lock and removes the folder. If cleanup fails, `run.json` is kept so the next start can retry.
+- **`recover_abandoned(root=None, notify=print)`** → number recovered. For each `run-<valid uuid>` folder whose lock can be taken, which means its owning process is gone, it deletes the matching destination staging file and the folder contents. Folders that are locked, not owned by this app, or are symlinks are left alone.
+
+### Optional tools
+
+#### `material_inventory.py` — "Scan IFC materials..."
+- `PARENT_MODES = ('none', 'aggregates', 'aggregates+nests')`.
+- `scan_model_materials(model, parent_mode, notify, material_getter=None)` → `{schema, elements_scanned, parent_mode, materials: [{name, matching_elements, direct, type, parent}]}`. It uses the same material walk and the same direct-before-type rule as the filter, but tests **every** declared `IfcMaterial` name. The counts mean "elements this name would select if it were the only name entered". Rows overlap, so they can't be added together. Support shells and openings are not counted. `material_getter` can be swapped out in unit tests. The scanner never changes the model.
+- `scan_ifc_materials(input_path, parent_mode, notify)` opens the file and calls the function above. It writes no files.
+
+#### `geometry_verification.py` — compare geometry (opt-in)
+- `mesh_signature(vertices, faces, tolerance)` rounds vertices to the tolerance grid and sorts each triangle's vertices and then the triangle list, so mesh order and winding don't matter. It returns `{triangle_count, vertex_count, triangle_hash (SHA-256)}`.
+- `_placement_signature(product)` returns the full world placement matrix.
+- `_placements_equivalent(a, b, tolerance)` compares the translation within `tolerance` project units and the rotation within `1e-8`.
+- `_scan_model(path, guids, tolerance, notify)` triangulates each GUID in world coordinates. Each result is OK, NO_REPRESENTATION, MISSING or UNVERIFIED (with a reason).
+- **`compare_geometry(source, filtered, report_path=None, tolerance=0.0001, notify)`** → report dict. It checks every `IfcElement` in the filtered file against the source and writes `<filtered>.geometry_comparison.json`. Geometry that fails to triangulate is reported as **unverified**, never as passed.
+- When run as a script: `python geometry_verification.py SRC FILTERED [--tolerance-project-units X]`. It exits with code 0 on pass and 2 otherwise.
+
+#### `material_verification.py` — compare materials (opt-in)
+- `_value_signature(value)` turns an entity tree into plain dicts and lists of attribute names and values. STEP IDs are left out, and cycles are marked.
+- `effective_material(element, get_material, cache)` → `{origin: direct|type|none, material: signature}`.
+- **`compare_materials(source, filtered, report_path=None, notify)`** → report dict. For each retained element, it compares the class, the origin, and the full material tree, including layer thicknesses. It writes `<filtered>.material_comparison.json`.
+- When run as a script: `python material_verification.py SRC FILTERED`, which exits with 0 or 2.
+
+### Support modules
+
+#### `performance.py` — timing and memory
+- **`PerformanceLog(notify, label)`** starts a background thread that samples the process's memory use (RSS) every 0.15 s with `psutil`, if `psutil` is installed.
+  - `stage(label)` is a context manager that logs `>>> label...` and `<<< label: N s | RSS M MiB`.
+  - `count(key, value)` records a counter.
+  - `finish(filename=None)` stops sampling. With a filename, it writes `<filename>` (stages) and `<filename stem>.metrics.csv` (counters). It always returns a summary dict.
+  - `stop_sampling()` can safely be called more than once; `export_ifc` calls it in `finally`.
+
+#### `reachability_diagnostics.py`
+- **`ReachabilityDiagnostics(enabled=True, top_n=30)`** collects counters during `reachable_ids()`: classes visited, how each record was first found, reverse-reference expansions, and the 30 records with the most reverse references (kept in a heap). Memory use is bounded, because it never keeps one record per entity. `save(path)` writes `<out>.reachability.json`. It is enabled only with **Save detailed reports**.
+
+#### `validation_v14.py`
+- `full_validate(model, notify)` → `{schema_validation_errors, schema_validation_warnings, schema_validation_examples, express_where_rules_checked: False}`. It runs `ifcopenshell.validate.validate(express_rules=False)` and counts log records with `ErrorCounter`.
+
+#### `validation_v146.py`
+- `orphan_placement_diagnostics(model, limit=500)` finds `IfcLocalPlacement`s that no product uses. It is diagnostic only, because source files often contain these too.
+
+#### `selftest.py`
+- `run_selftest()` builds a tiny IFC4 model with one Concrete wall and one Steel wall, filters for `Concrete` with the Batch engine, and checks that only the Concrete wall remains and that no extra files were created. It is used by `app.py --selftest` in CI.
+
+#### `version.py`
+- `__version__`: the single version string, shown in the window title and in reports.
+
+### Tests (`tests/`)
+
+Run them with `python -m unittest discover -s tests -v`. Tests that need IfcOpenShell are **skipped** when it isn't installed, so a local run without IfcOpenShell doesn't prove the integration works.
+
+| File | Covers |
+|---|---|
+| `test_materials.py`, `test_phase1a_v153.py`, `test_phase4_v16.py` | Parsing names, case-sensitive matching, suggestions, duplicate GlobalIds, the material scanner |
+| `test_batch_v14.py`, `test_reachability_diagnostics.py` | Reachability rules, `#0` handling, diagnostics |
+| `test_step_prune.py` | Header and footer kept, multi-line records, missing, duplicate and truncated records |
+| `test_extraction.py` | `selection_query`, `validate_extraction`, removal of shell geometry |
+| `test_space_layers_v145.py`, `test_phase1b_v154.py` | Space removal, placement repair (including millimetre projects and nested spaces), shell invariants |
+| `test_phase2_v155.py` | Type-declaration pruning, material properties and shape aspects, IFC2X3/IFC4/IFC4X3 integration |
+| `test_phase3_v156.py`, `test_output_preferences_v151.py` | CLI and GUI defaults, opt-in reports, no report overwriting, placement tolerance |
+| `test_geometry_verification_v146.py`, `test_material_verification_v147.py` | Mesh signatures, material signatures |
+| `test_workspace_v162.py`, `test_batch_workspace_v162.py`, `test_temp_safety_v153.py` | Local workspace, safe publish, crash recovery (using a subprocess killed with `os._exit`) |
+| `test_ui_v15.py`, `test_ui_v152.py` | GUI behaviour, checked by reading the source code |
+| `test_integration_ifcopenshell_v14.py`, `test_frozen_smoke_v153.py`, `test_performance.py` | End-to-end runs with IfcOpenShell, the self-test report, timing CSVs |
+
+### Other files
+
+- `requirements.txt`: the pinned runtime and build dependencies (see Configuration).
+- `.github/workflows/build-windows.yml`: the Windows build (see Configuration).
+- `README.md`: the user guide and a long history of release notes.
+- `RELEASE_V1_6_1.md`, `RELEASE_V1_6_2.md`, `PHASE_*.md`, `HOTFIX_V1561.md`, `PLACEMENT_HOTFIX_*.md`, `C2_REVIEW_RESOLUTION.md`: notes on each release or review, including acceptance tests.
+- `V1_5_UI.md`, `V1_6_UI.md`: the GUI layout and how to test it by hand.
+- `GITHUB_BUILD_TROUBLESHOOTING.md`: how to read a failed Actions build.
+
+---
+
+## 4. Files a run can create
+
+`<out>` is the chosen output path without `.ifc`.
+
+| File | When it is created |
+|---|---|
+| `<out>.ifc` | Every normal export |
+| `<out>_batch.ifc`, `<out>_ifcpatch.ifc` | Engine = Both, in place of `<out>.ifc` |
+| `<out>.audit.csv` | Save audit CSV, or Audit only |
+| `<out>.selection.timing.csv` and `.selection.timing.metrics.csv` | Save detailed reports |
+| `<engine output>.timing.csv` and `.timing.metrics.csv` | Save detailed reports |
+| `<out>.comparison.json` | Save detailed reports (run summary and errors; parity results in Both mode) |
+| `<out>.reachability.json`, `<out>.step_classes.csv` | Save detailed reports, Batch engine |
+| `<out>.placement_diagnostics.json` | Save detailed reports and Full validation, Batch engine |
+| `<filtered>.geometry_comparison.json`, `<filtered>.material_comparison.json` | Always written when you run the matching verification tool |
+| `%LOCALAPPDATA%\IFCMaterialFilter\Work\run-<uuid>\` | Temporary during a run. Deleted afterwards, or on the next start after a crash. |
+| `<dest>.<uuid>.publishing.incomplete.ifc` | Temporary staging file during publish only |
+
+---
+
+## 5. Non-obvious decisions and known limitations
+
+**Design decisions**
+- **Material names are case-sensitive and must match exactly.** `Concrete` and `concrete` are different names in IFC. Matching them silently could pick the wrong elements, so case-only differences are only *suggested*.
+- **Parent inheritance is a heuristic.** IFC itself does not say that children inherit an aggregate parent's material. The `aggregates` default suits typical exports, such as curtain walls and assemblies. An ancestor with a *different* material stops the upward search, so a child is never claimed through an unrelated assembly.
+- **Batch Cleanup is the default engine.** It was validated against the project's 40 MB and 360 MB reference models for structure, world-space geometry and materials, and it produced fewer schema errors. IfcPatch is kept as an independent reference for comparison. See `C2_REVIEW_RESOLUTION.md`.
+- **Serialize, then prune the text.** Removing millions of unused geometry records one by one with IfcOpenShell is very slow. Writing the file once and streaming it through a set of keep IDs is fast. The cost is that `step_prune` depends on IfcOpenShell's output layout, and it fails rather than guessing when the layout is unexpected.
+- **Two independent model instances.** Batch edits a freshly opened copy, so the selection model is never changed. The selection model is freed first to reduce peak memory use.
+- **Spaces are always removed.** Spaces aren't elements and would bring back room geometry. Contained elements are moved to the storey, and their placements are rebuilt explicitly. Changing containment alone does not update `PlacementRelTo`, and the IfcOpenShell geometry API needs owner history in IFC2X3.
+- **Fail closed everywhere.** Missing IDs, leftover geometry on shells, a moved placement, duplicate GlobalIds or an unexpected reverse reference all stop the export, and **nothing is published**.
+- **Work happens on a local disk, and only the final copy goes to the destination.** Writing gigabytes to a network share is slow and fragile. The staging file plus rename means a half-written file never appears under the final name.
+- **Reports are off by default.** Normal use produces exactly one IFC file.
+- **Standard validation is a quick structural check,** not full schema validation. Full validation skips EXPRESS WHERE rules, and errors already in the source can still be there.
+
+**Implementation notes by module**
+
+These notes record the reasoning that used to sit in code comments. The code itself has no comments, following the project's coding rule.
+
+- `filter_engine.py`
+  - The CLI's repeated `--material` gives a list. Each entry is split exactly like the GUI text box, so the OR logic is the same in both.
+  - Material matches are cached per material *root*, such as a layer set, not per element. Thousands of elements usually share a few roots.
+  - In the parent walk, an ancestor that has *any* material, even a non-matching or blank-named one, is a boundary. The walk never skips past it.
+  - Audit rows for shells and openings are changed to `KEEP_SUPPORT` afterwards. The selection counts and the `KEEP`-only set of required IDs stay unchanged.
+  - Selection timing and engine timing go to separate CSVs, so one never overwrites the other.
+  - In Both mode, a failing engine doesn't stop the other one. The comparison JSON is still written, and then the first engine error is raised, showing the last line of its traceback.
+  - The memory sampler is stopped in `finally`, so an early error doesn't leave the thread running.
+  - Leftover `.incomplete` files in the destination folder are never deleted automatically, because it can't be proven which run owns them.
+- `batch_export.py`
+  - `remove_unselected_spaces` plans every move before changing anything. With nested spaces, deleting a parent space first would make the child's storey impossible to find, and a child can come before its parent in STEP order.
+  - After reparenting, the placement parent is checked explicitly, so a reparent that silently did nothing is detected.
+  - IFC2X3 links types through `IsDefinedBy` with `IfcRelDefinesByType`, while IFC4 uses `IsTypedBy`. Both are checked everywhere types matter.
+  - A type can give an element geometry through `RepresentationMaps` even when the element has no `Representation`. The shell check catches this too.
+  - `IfcPresentationLayerAssignment.AssignedItems` is `SET [1:?]`. An empty layer would be invalid IFC, so it is deleted rather than emptied.
+  - `IfcRelDeclares` exists only from IFC4 onwards, so type-declaration pruning is skipped for IFC2X3.
+  - Material properties are attached in reverse direction. In IFC4/IFC4X3 they can hang on layers, sets, constituents and profiles, not just on `IfcMaterial`. Shape aspects point back to the shape that owns them.
+  - `model.write()` produces the STEP text without deleting millions of records in memory. The streaming prune then copies only the reachable ones.
+  - If pruning fails, the missing IDs are looked up in the edited model, and their class, GlobalId and number of reverse references are added to the diagnostics.
+  - After the export is reopened, the shell-geometry check runs again, in case geometry came back through serialization.
+  - On failure, only the files this run created are deleted. Both paths were checked to be absent beforehand.
+- `extract_export.py`
+  - Openings are passed to IfcPatch explicitly instead of relying on the recipe to bring them along. `ExtractElements` is called with "merge assets by name" off.
+  - IfcPatch may rebuild extra openings for voids, so unselected openings are allowed in validation and keep their geometry.
+- `step_prune.py`: STEP strings can contain `;`. A record therefore ends only where the *last* non-blank character of a line is `;`. Any mismatch writes diagnostics and refuses the output.
+- `placement_repair.py`
+  - A placement shared by another product is never changed, because that would move the other product too.
+  - The `edit_object_placement` path exists only for callers that don't name a new parent. Space removal always names the storey.
+- `local_workspace.py`
+  - The disk-space margin exists because serialization can make the file bigger than the source.
+  - The staging file is opened in `x` mode, so a stale or competing staging file makes the publish fail instead of being overwritten.
+  - On Windows, a rename never replaces an existing file. On POSIX, a hardlink gives the same "never overwrite" guarantee.
+  - Windows can't delete a locked open file. So cleanup deletes the contents while holding the lock, then unlocks and deletes the lock file.
+  - `run.json` is deleted last. If cleanup is interrupted, the next start can still identify the folder and retry.
+  - `DRIVE_FIXED` (value 3) is the Windows drive type for local disks.
+- `geometry_verification.py`
+  - Placement matrices are compared numerically, not rounded. Rounding each element separately creates false differences at rounding boundaries.
+  - Source and output always use the same triangulation settings, with openings subtracted.
+- `material_verification.py`: IFC typed values, such as a length measure, behave like entities but have no STEP ID. They are compared by value. Material signatures are cached per material root.
+- `material_inventory.py`: the parent walk stops at any ancestor that has a material, the same as in the filter. Unlike the filter, it collects the matches from *all* matching parents instead of the first one.
+- `validation_v146.py`: `PlacesObject` is `SET [1:1]` in IFC2X3/IFC4, so a local placement without a product is an orphan.
+- `app.py`
+  - Changing the input path resets the status line, but not while a run is busy.
+  - The inventory keeps names in its list order when filling the material field.
+  - Error dialogs show the last traceback line, because that line has the actual error.
+  - The windowed EXE has no console, so `--selftest` writes a PASS/FAIL file for CI to read.
+  - Audit only without an output path saves the audit next to the source as `<source>_filtered.audit.csv`.
+
+**Known limitations**
+- Geometry verification compares triangulated meshes within a tolerance. It is not proof that the exact BREP geometry is the same. Elements that fail to triangulate are reported as unverified.
+- `compare_outputs` (Both mode) checks structure only.
+- Crash cleanup happens on the **next** start, not when the crash occurs. A file in an unknown folder, such as a legacy v1.6.1 `.unpruned.incomplete.ifc`, is never deleted automatically.
+- On Windows, the final publish is a rename, not an atomic transaction. If a network share disconnects at that moment, a staging file can be left behind, and it is cleaned up on the next run.
+- **The STEP-prune diagnostic file is lost on failure.** `<pruned>.step_prune_diagnostics.json` is written inside the local workspace, which is deleted when the export fails. Only the first 5 missing-entity details reach the processing log.
+- `step_prune` only works with IfcOpenShell's one-record-per-line serialization.
+- `placement_repair` and IfcOpenShell need `numpy`. It isn't listed in `requirements.txt`, because IfcOpenShell installs it.
+- The GUI tests only read the source code. Real GUI behaviour must be checked by hand (see `V1_6_UI.md`).
+- **v1.6.2 is not yet accepted.** The Windows run, the real-model regression tests and the forced-close tests are still pending (see `RELEASE_V1_6_2.md`).
+
+---
+
+## 6. Configuration
+
+**Dependencies** (`requirements.txt`):
+
+| Package | Version | Purpose |
+|---|---|---|
+| `ifcopenshell` | `==0.8.5` | Pinned on purpose: the code relies on this version's API, for example `get_local_placement`, and on the fact that `file` objects have no `__len__` |
+| `ifcpatch` | `==0.8.5` | The reference engine |
+| `psutil` | `>=6,<8` | Memory sampling. Optional: without it, the memory columns are 0. |
+| `pyinstaller` | `>=6,<8` | EXE build only |
+
+**Environment variables** (no secrets are used):
+
+| Variable | Used for |
+|---|---|
+| `LOCALAPPDATA`, `TEMP`, `TMP`, `USERPROFILE` | Windows: where the local workspace goes; the first one on a fixed disk wins |
+| `XDG_CACHE_HOME` | POSIX: where the local workspace goes; falls back to the system temp folder |
+
+**Disk space:** the local workspace needs at least `max(1 GiB, 3 × input size + 512 MiB)` free.
+
+**GUI settings** (Advanced options → Export settings) and their CLI equivalents:
+
+| Setting | Default | Options | CLI flag |
+|---|---|---|---|
+| Engine | `batch` | `batch`, `ifcpatch`, `both` | `--engine` |
+| Validation | `basic` (Standard) | `basic`, `full` | `--validation` |
+| Parent mode | `aggregates` | `none`, `aggregates`, `aggregates+nests` | `--parent-mode` |
+| Save audit CSV | off | | `--save-audit` |
+| Save detailed reports | off | | `--save-reports` |
+| Audit only | off | | `--dry-run` |
+
+**Running:**
+- GUI: `python app.py`
+- CLI: `python cli.py source.ifc filtered.ifc --material "Concrete;Steel"`
+- CLI, audit only: `python cli.py source.ifc --dry-run --material "Concrete"`
+- CLI with reports: `python cli.py source.ifc filtered.ifc --material "Concrete" --save-reports`
+- Self-test: `python app.py --selftest --selftest-report result.txt`
+- Tests: `python -m unittest discover -s tests -v`
+
+**Windows EXE build:** `.github/workflows/build-windows.yml` runs **manually only** (Actions → *Build Windows portable EXE* → Run workflow). It does the following on `windows-latest` with Python 3.12:
+1. installs the requirements and checks the key imports
+2. runs all tests
+3. builds a one-file windowed EXE with PyInstaller
+4. runs the frozen EXE's `--selftest`
+5. uploads `IFC_Material_Filter_Windows.zip` and the build logs, which are kept for 30 days
+
+---
+
+## 7. Changelog
+
+Dates are the dates the files were uploaded to GitHub. Earlier versions came in together on a few days.
+
+- **2026-12-04:** Removed all comments and docstrings from the code, including the tests. The reasoning they held is now under "Implementation notes by module". The code's AST was checked as unchanged, so behaviour is the same.
+- **2026-12-04:** Added `DOCUMENTATION.md`.
+- **2026-11-16 — v1.6.2:** Local SSD workspace (`local_workspace.py`). Staging and rename for the final publish. Crash recovery on startup and before each export. Disk-space check. IfcPatch engine moved to the workspace as well.
+- **2026-11-09 — v1.6.1:** Material inventory scanner (`material_inventory.py`) and its GUI window. Case-sensitive matching with suggestions.
+- **2026-11-09 — v1.5.6 / v1.5.6.1:** Maintenance (m1–m12): CLI splits names like the GUI, central `version.py`, separate selection and engine timing files, placement tolerance in project units. Fix to the integration test for `len(model)`.
+- **2026-11-09 — v1.5.5:** Removal of unused IFC4 type declarations. Material properties and shape aspects preserved. `KEEP_SUPPORT` rows in the audit. IFC2X3/IFC4/IFC4X3 integration tests.
+- **2026-11-09 — v1.5.4.x:** Spatial integrity: nested spaces, explicit placement reparenting (including IFC2X3 without owner history), shell geometry checks.
+- **2026-11-06 — v1.5.3:** Input safety: duplicate GlobalIds, abort when nothing matches, frozen-EXE self-test.
+- **2026-11-05 — v1.4 to v1.5.2:** Batch Cleanup engine, performance logging, STEP streaming prune, reachability diagnostics, space and presentation-layer cleanup, geometry and material verification tools, opt-in reports, GUI improvements.
+- **2026-11-03 — first versions:** GUI, CLI, material selection and the IfcPatch extraction engine.
