@@ -22,6 +22,7 @@ Release history and the engine algorithm are described in `README.md` and the `P
 | `tests/models/generate_test_models.py` | Builds the five test IFC files (see below) |
 | `tests/models/*.ifc` | The generated test models, committed so they can also be opened in a viewer or the GUI |
 | `tests/test_reference_models.py` | Runs the real filter on the test models and checks the expected results |
+| `tests/bonsai_check.py` | Blender/Bonsai check: filters the test models, loads source and output in Bonsai, compares meshes, optionally renders before/after images |
 
 ### `placement_repair.py` — re-hosting placements of removed elements
 
@@ -47,6 +48,29 @@ Regenerate after changing the script:
 - `FilterRun(source, materials, parent_mode, validation)`: runs `export_ifc` with the audit CSV into a temporary folder and exposes `kept()` (name → decision/reason), `output_names()`, `element(name)` and the reopened output model.
 - Test classes, one per model, plus `GeneratorReproducibility` (committed files equal generator output; valid models have zero schema errors).
 - All tests are skipped when IfcOpenShell is not installed, like the other integration tests.
+
+### `tests/bonsai_check.py` — check the models in Blender/Bonsai
+
+Runs inside Blender, not with the project Python:
+
+```powershell
+& $env:BLENDER_PATH -b --python tests\bonsai_check.py --
+& $env:BLENDER_PATH -b --python tests\bonsai_check.py -- --images
+& $env:BLENDER_PATH -b --python tests\bonsai_check.py -- --only 03_ifc2x3
+```
+
+Options after `--`: `--images` (render PNGs), `--output DIR` (default `tests/bonsai_check_output/`, git-ignored), `--python PATH` (filter Python; default `.venv\Scripts\python.exe`, or env `FILTER_PYTHON`), `--only TEXT` (run only checks whose name contains TEXT). Exit code is 0 when everything passes, 1 otherwise. A full run with images takes about 20 seconds.
+
+What it does:
+- **Source check** for each of the five models: Bonsai loads it, and every element with IFC geometry (except openings) becomes a Blender mesh. For model 05 a duplicate GlobalId is *expected* and reported as a pass.
+- **Scenario check** for each entry in `SCENARIOS` (model, materials, parent mode): runs `cli.py ... --save-audit` with the filter Python, loads the source and the output in Bonsai, and compares them by GlobalId using the audit CSV:
+  - `KEEP` elements that had a mesh in the source still have one, with the same world bounding box (tolerance 0.1 mm);
+  - `KEEP_SUPPORT` shells have no mesh; openings are skipped (Bonsai shows them as cuts, not objects);
+  - every output element is in the source and marked kept in the audit, and every kept audit row is in the output.
+- With `--images`: `<model>__source.png`, and `<scenario>__before.png` / `__after.png` rendered with the Workbench engine from the **same** camera (framed on the source), so before and after line up.
+- The filtered IFCs stay in the output folder, so you can open them in Blender afterwards for a manual look.
+
+Main functions: `run_filter` (calls `cli.py`), `load_in_bonsai` (resets to an empty scene, then `bpy.ops.bim.load_project`), `snapshot` (GlobalId → name, mesh present, world bounds), `check_source`, `check_scenario`, `render_image`.
 
 ## Test models
 
@@ -144,6 +168,10 @@ Two walls with the same GlobalId. Both `export_ifc` and the material inventory m
 - **Deterministic output:** GlobalIds come from UUID5 and the STEP header timestamp is fixed, so regenerating gives byte-identical files with the pinned IfcOpenShell 0.8.5.
 - **Fail-closed cases are gated by a dedicated material** (`Type-geometry shell guard`, `Orphan space material`, `Cast iron`), so a model can contain an abort scenario and still be used for normal filtering with every other material.
 - **Known problems can be written as `@unittest.expectedFailure` tests.** They describe the desired behaviour, keep CI green, and are reported as "unexpected success" once the bug is fixed, which reminds you to remove the decorator. There are currently none.
+- **The Bonsai check filters with the project's `.venv`, not inside Blender.** Bonsai bundles its own, newer IfcOpenShell (0.9.x). Running `filter_engine` inside Blender would test a different library version than the pinned 0.8.5 used in production, so Blender only *loads* files.
+- **Bounding boxes, not triangle hashes, in the Bonsai check.** The exact geometry comparison already exists in `geometry_verification.py`. The Bonsai check answers a different question: does Bonsai, a real IFC viewer, place each kept element where it was? A 0.5 mm shift of one element was confirmed to be detected.
+- **Type objects appear in the renders.** Bonsai creates an object for every type with geometry (e.g. CT-01) at the project origin. They are usually hidden behind walls in the "before" image and become visible "after".
+- **Blender connector:** the Claude Blender connector's live tools (open Blender with the Blender Lab MCP add-on running, port 9876) are used for manual inspection. Its headless `_for_cli` tools don't work here: the connector does not receive `BLENDER_PATH` from the user environment. Use `bonsai_check.py` for headless runs instead.
 - **Placements of removed hosts are rebuilt, not kept.** IFC placement hierarchy (`PlacementRelTo`) is independent of containment. A door is typically placed relative to its opening, which is placed relative to its wall. Keeping those placements without their products left orphan `IfcLocalPlacement` records (2 schema errors per door in IFC2X3). The door is now placed relative to the nearest surviving placement instead, so the orphaned records are no longer referenced and the existing STEP pruning drops them. Only chains that pass through a *removed* element's or space's placement are touched; orphan placements already present in the source are left alone.
 
 ## Known limitations found by the test models
@@ -153,6 +181,10 @@ Two walls with the same GlobalId. Both `export_ifc` and the material inventory m
 3. **IFC4X3 spaces under facility parts cannot be filtered.** `_space_ancestor_storey` only accepts `IfcBuildingStorey`, so keeping an element contained in a space under an `IfcBridgePart` aborts the export (safely, no output written). Test: `test_space_inside_facility_part_currently_fails_closed`.
 
 ## Configuration
+
+- `BLENDER_PATH` (user environment variable): full path to `blender.exe`, used to run `tests/bonsai_check.py`. On the desktop PC: `C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`. Set it on the laptop too.
+- `FILTER_PYTHON` (optional): Python used by `bonsai_check.py` to run `cli.py`; defaults to `.venv\Scripts\python.exe`.
+- Blender 5.3 with the Bonsai extension (tested with Bonsai 0.9.0-post1). For manual checks with Claude: the Blender Lab MCP add-on from the `https://lab.blender.org/` extensions repository, with its server started.
 
 The tests need the pinned dependencies (`ifcopenshell==0.8.5`, `ifcpatch==0.8.5`) in the virtual environment:
 
@@ -164,5 +196,6 @@ python -m venv .venv
 
 ## Changelog
 
+- **2026-12-05** — Added `tests/bonsai_check.py`: headless Blender/Bonsai check of all test models and nine filter scenarios, with optional before/after images. Output folder is git-ignored.
 - **2026-12-04** — Batch engine: kept elements placed relative to a removed element or space (e.g. a door whose wall and opening are filtered out) are re-placed relative to the nearest surviving placement, with an unchanged world position. Removes orphan placements and the resulting IFC2X3 schema errors. New stage B03a2.
 - **2026-12-04** — Added five generated test IFC models (`tests/models/`), their generator script, and `tests/test_reference_models.py` (35 tests, 2 expected failures documenting known limitations). Created this file.
