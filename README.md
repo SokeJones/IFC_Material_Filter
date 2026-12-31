@@ -39,4 +39,6 @@ Tests:
 .venv\Scripts\python -m unittest discover -s tests -v
 ```
 
+The five small models in `tests/models/` are generated test files; see [Test models](DOCUMENTATION.md#7-test-models) for what each one covers.
+
 Do not commit or upload proprietary IFC models to GitHub.

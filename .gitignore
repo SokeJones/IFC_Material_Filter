@@ -11,6 +11,8 @@ build-logs/
 .env
 
 *.ifc
+!tests/models/*.ifc
+tests/bonsai_check_output/
 
 .vscode/
 .idea/
